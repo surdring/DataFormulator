@@ -7,15 +7,23 @@ import duckdb
 from data_formulator.data_loader.external_data_loader import ExternalDataLoader, sanitize_table_name
 
 from data_formulator.security import validate_sql_query
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, TYPE_CHECKING
 
-try:
-    import pymysql
-    PYMYSQL_AVAILABLE = True
-except ImportError:
-    PYMYSQL_AVAILABLE = False
+if TYPE_CHECKING:
+    import pymysql  # type: ignore
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_pymysql() -> None:
+    global pymysql  # type: ignore[name-defined]
+    try:
+        import pymysql  # type: ignore
+    except ImportError as e:
+        raise ImportError(
+            "pymysql is required for MySQL connections. "
+            "Install with: pip install pymysql"
+        ) from e
 
 
 class MySQLDataLoader(ExternalDataLoader):
@@ -59,12 +67,8 @@ MySQL Connection Instructions:
 """
 
     def __init__(self, params: Dict[str, Any], duck_db_conn: duckdb.DuckDBPyConnection):
-        if not PYMYSQL_AVAILABLE:
-            raise ImportError(
-                "pymysql is required for MySQL connections. "
-                "Install with: pip install pymysql"
-            )
-        
+        _ensure_pymysql()
+
         self.params = params
         self.duck_db_conn = duck_db_conn
         

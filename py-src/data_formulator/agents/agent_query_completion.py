@@ -66,7 +66,7 @@ class QueryCompletionAgent(object):
                     {"role":"user","content": user_query}]
         
         ###### the part that calls open_ai
-        response = self.client.get_completion(messages = messages)
+        response = self.client.get_completion(messages = messages, max_tokens=1024)
         response_content = response.choices[0].message.content
         
         logger.info(f"=== query completion output ===>\n{response_content}\n")

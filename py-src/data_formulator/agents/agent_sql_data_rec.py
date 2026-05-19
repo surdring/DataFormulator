@@ -3,7 +3,7 @@
 
 import json
 
-from data_formulator.agents.agent_utils import extract_json_objects, extract_code_from_gpt_response
+from data_formulator.agents.agent_utils import extract_json_objects, extract_code_from_gpt_response, df_to_records_safe
 from data_formulator.agents.agent_sql_data_transform import get_sql_table_statistics_str, sanitize_table_name
 
 import random
@@ -270,7 +270,8 @@ class SQLDataRecAgent(object):
                         "status": "ok",
                         "code": code_str,
                         "content": {
-                            'rows': json.loads(query_output.to_json(orient='records')),
+                            'rows': df_to_records_safe(query_output),
+                            'columns': list(getattr(query_output, 'columns', [])),
                             'virtual': {
                                 'table_name': table_name,
                                 'row_count': row_count
@@ -333,11 +334,15 @@ class SQLDataRecAgent(object):
         # Filter out system messages from prev_messages
         filtered_prev_messages = [msg for msg in prev_messages if msg.get("role") != "system"]
 
+        max_history_messages = 10
+        if len(filtered_prev_messages) > max_history_messages:
+            filtered_prev_messages = filtered_prev_messages[-max_history_messages:]
+
         messages = [{"role":"system", "content": self.system_prompt},
                     *filtered_prev_messages,
                     {"role":"user","content": user_query}]
         
-        response = self.client.get_completion(messages = messages)
+        response = self.client.get_completion(messages = messages, max_tokens=2048)
         
         return self.process_gpt_response(input_tables, messages, response)
         
@@ -357,6 +362,6 @@ class SQLDataRecAgent(object):
                     {"role":"user", 
                     "content": f"This is the result from the latest sql query:\n\n{sample_data_str}\n\nUpdate the sql query above based on the following instruction:\n\n{new_instruction}"}]
 
-        response = self.client.get_completion(messages = messages)
+        response = self.client.get_completion(messages = messages, max_tokens=2048)
 
         return self.process_gpt_response(input_tables, messages, response)

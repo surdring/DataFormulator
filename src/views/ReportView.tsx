@@ -40,7 +40,7 @@ import html2canvas from 'html2canvas';
 import { useDispatch, useSelector } from 'react-redux';
 import { DataFormulatorState, dfActions, dfSelectors, GeneratedReport } from '../app/dfSlice';
 import { Message } from './MessageSnackbar';
-import { getUrls, assembleVegaChart, getTriggers, prepVisTable } from '../app/utils';
+import { getUrls, assembleVegaChart, getTriggers, prepVisTable, extractFieldsFromEncodingMap } from '../app/utils';
 import { MuiMarkdown, getOverrides } from 'mui-markdown';
 import embed from 'vega-embed';
 import { getDataTable } from './VisualizationView';
@@ -51,6 +51,7 @@ import { Collapse } from '@mui/material';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import { convertToChartifact, openChartifactViewer } from './ChartifactDialog';
+import { getChartTypeLabel } from '../components/ChartTemplates';
 import { t } from '../i18n';
 
 // Typography constants
@@ -438,7 +439,7 @@ export const ReportView: FC = () => {
                 sortedCharts.map(async (chart) => {
                     try {
                         const chartTable = tables.find(t => t.id === chart.tableRef);
-                        if (!chartTable || chart.chartType === 'Table' || chart.chartType === '?' || chart.chartType === 'Auto') {
+                        if (!chartTable || chart.chartType === 'Table' || chart.chartType === '?') {
                             return;
                         }
 
@@ -476,8 +477,7 @@ export const ReportView: FC = () => {
         const availableChartIds = sortedCharts
             .filter(chart => {
                 const isUnavailable = chart.chartType === 'Table' || 
-                                      chart.chartType === '?' || 
-                                      chart.chartType === 'Auto';
+                                      chart.chartType === '?';
                 const hasPreview = previewImages.has(chart.id);
                 return !isUnavailable && hasPreview;
             })
@@ -489,17 +489,95 @@ export const ReportView: FC = () => {
         setSelectedChartIds(new Set());
     };
 
+    const getPlaceholderChartImage = async (label: string): Promise<{ dataUrl: string; blobUrl: string; width: number; height: number }> => {
+        const width = Math.max(120, Number(config.defaultChartWidth) || 0);
+        const height = Math.max(80, Number(config.defaultChartHeight) || 0);
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+            const dataUrl = '';
+            return { dataUrl, blobUrl: dataUrl, width, height };
+        }
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.strokeStyle = 'rgba(0,0,0,0.08)';
+        ctx.strokeRect(0.5, 0.5, width - 1, height - 1);
+
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        ctx.font = '14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, width / 2, height / 2);
+
+        const dataUrl = canvas.toDataURL('image/png');
+        const blobUrl = await new Promise<string>((resolve) => {
+            canvas.toBlob((blob) => {
+                resolve(blob ? URL.createObjectURL(blob) : dataUrl);
+            }, 'image/png');
+        });
+
+        return { dataUrl, blobUrl, width, height };
+    };
+
     const getChartImageFromVega = async (chart: any, chartTable: any): Promise<{ dataUrl: string; blobUrl: string; width: number; height: number }> => {
         try {
-            // Preprocess the data for aggregations
-            const processedRows = prepVisTable(chartTable.rows, conceptShelfItems, chart.encodingMap);
-            
-            // Assemble the Vega spec
+            if (chart?.chartType === 'Auto') {
+                return await getPlaceholderChartImage('自动（Auto）');
+            }
+
+            const previewWidth = Math.max(120, Number(config.defaultChartWidth) || 0);
+            const previewHeight = Math.max(80, Number(config.defaultChartHeight) || 0);
+
+            let workingRows: any[] = [];
+
+            if (chartTable?.virtual) {
+                const { aggregateFields, groupByFields } = extractFieldsFromEncodingMap(chart.encodingMap, conceptShelfItems);
+
+                const response = await fetch(getUrls().SAMPLE_TABLE, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        table: chartTable.id,
+                        size: 1000,
+                        method: 'random',
+                        select_fields: groupByFields,
+                        aggregate_fields_and_functions: aggregateFields,
+                    }),
+                });
+
+                const data = await response.json();
+                if (data.status !== 'success') {
+                    throw new Error(data.message || 'failed to sample table');
+                }
+
+                workingRows = Array.isArray(data.rows) ? data.rows : [];
+            } else {
+                let visFieldIds = Object.keys(chart.encodingMap)
+                    .filter((key: any) => chart.encodingMap[key]?.fieldID != undefined)
+                    .map((key: any) => chart.encodingMap[key]?.fieldID);
+                let visFields = conceptShelfItems.filter(f => visFieldIds.includes(f.id));
+
+                let filteredRows = (Array.isArray(chartTable?.rows) ? chartTable.rows : []).map((row: any) =>
+                    Object.fromEntries(visFields.filter(f => chartTable.names?.includes(f.name)).map(f => [f.name, row?.[f.name]]))
+                );
+
+                workingRows = prepVisTable(filteredRows, conceptShelfItems, chart.encodingMap);
+                if (workingRows.length > 5000) {
+                    workingRows = workingRows.slice(0, 5000);
+                }
+            }
+
             const assembledChart = assembleVegaChart(
                 chart.chartType,
                 chart.encodingMap,
                 conceptShelfItems,
-                processedRows,
+                workingRows,
                 chartTable.metadata,
                 30,
                 true,
@@ -517,70 +595,24 @@ export const ReportView: FC = () => {
             document.body.appendChild(tempDiv);
 
             try {
-                // Embed the chart
-                const result = await embed(`#${tempId}`, assembledChart, { 
+                const result = await embed(tempDiv, { ...assembledChart }, {
                     actions: false,
-                    renderer: 'svg'
+                    renderer: 'canvas',
+                    scaleFactor: 2,
                 });
 
-                // Export to SVG with high resolution
-                const svgString = await result.view.toSVG(4);
-                
-                // Parse SVG to get original dimensions
-                const parser = new DOMParser();
-                const svgDoc = parser.parseFromString(svgString, 'image/svg+xml');
-                const svgElement = svgDoc.querySelector('svg');
-                
-                if (!svgElement) {
-                    throw new Error('Could not parse SVG');
-                }
-                
-                // Get original dimensions
-                const originalWidth = parseFloat(svgElement.getAttribute('width') || '0');
-                const originalHeight = parseFloat(svgElement.getAttribute('height') || '0');
-                
-                // Convert SVG to PNG using canvas
-                const { dataUrl, blobUrl } = await new Promise<{ dataUrl: string; blobUrl: string }>((resolve, reject) => {
-                    const canvas = document.createElement('canvas');
-                    const ctx = canvas.getContext('2d');
-                    if (!ctx) {
-                        reject(new Error('Could not get canvas context'));
-                        return;
-                    }
-
-                    const img = new Image();
-                    const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
-                    const svgUrl = URL.createObjectURL(svgBlob);
-
-                    img.onload = () => {
-                        canvas.width = img.width;
-                        canvas.height = img.height;
-                        ctx.drawImage(img, 0, 0);
-                        URL.revokeObjectURL(svgUrl);
-                        
-                        const dataUrl = canvas.toDataURL('image/png');
-                        
-                        canvas.toBlob((blob) => {
-                            if (blob) {
-                                const blobUrl = URL.createObjectURL(blob);
-                                resolve({ dataUrl, blobUrl });
-                            } else {
-                                resolve({ dataUrl, blobUrl: '' });
-                            }
-                        }, 'image/png');
-                    };
-
-                    img.onerror = (err) => {
-                        URL.revokeObjectURL(svgUrl);
-                        reject(err);
-                    };
-
-                    img.src = svgUrl;
+                const canvas = await result.view.toCanvas(2);
+                const dataUrl = canvas.toDataURL('image/png');
+                const blobUrl = await new Promise<string>((resolve) => {
+                    canvas.toBlob((blob) => {
+                        resolve(blob ? URL.createObjectURL(blob) : dataUrl);
+                    }, 'image/png');
                 });
+
+                result.view.finalize();
 
                 document.body.removeChild(tempDiv);
-
-                return { dataUrl, blobUrl, width: originalWidth, height: originalHeight };
+                return { dataUrl, blobUrl, width: previewWidth, height: previewHeight };
             } catch (error) {
                 if (document.body.contains(tempDiv)) {
                     document.body.removeChild(tempDiv);
@@ -589,7 +621,7 @@ export const ReportView: FC = () => {
             }
         } catch (e) {
             console.warn('Could not capture chart image:', e);
-            return { dataUrl: '', blobUrl: '', width: 0, height: 0 };
+            return await getPlaceholderChartImage('无法预览');
         }
     };
 
@@ -905,8 +937,7 @@ export const ReportView: FC = () => {
                             // Filter out unavailable charts (Table, ?, Auto, and charts without preview images)
                             const availableCharts = sortedCharts.filter(chart => {
                                 const isUnavailable = chart.chartType === 'Table' || 
-                                                    chart.chartType === '?' || 
-                                                    chart.chartType === 'Auto';
+                                                    chart.chartType === '?';
                                 const hasPreview = previewImages.has(chart.id);
                                 return !isUnavailable && hasPreview;
                             });
@@ -955,7 +986,7 @@ export const ReportView: FC = () => {
                                                 <Box
                                                     component="img"
                                                     src={previewImage!.url}
-                                                    alt={chart.chartType}
+                                                    alt={getChartTypeLabel(chart.chartType)}
                                                     sx={{ p: 1, width: `calc(100% - 16px)`, height: 'auto', maxHeight: config.defaultChartHeight, display: 'block', objectFit: 'contain', backgroundColor: 'white' }}
                                                 />
                                             </Box>
@@ -964,7 +995,7 @@ export const ReportView: FC = () => {
                                                     variant="caption" 
                                                     sx={{ display: 'block', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                                                 >
-                                                    {chart.chartType}
+                                                    {getChartTypeLabel(chart.chartType)}
                                                 </Typography>
                                                 {table?.displayId && (
                                                     <Typography 

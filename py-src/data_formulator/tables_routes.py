@@ -9,6 +9,7 @@ mimetypes.add_type('application/javascript', '.js')
 mimetypes.add_type('application/javascript', '.mjs')
 import json
 import traceback
+import time
 from flask import request, send_from_directory, session, jsonify, Blueprint
 import pandas as pd
 import random
@@ -18,6 +19,12 @@ import uuid
 
 from data_formulator.db_manager import db_manager
 from data_formulator.data_loader import DATA_LOADERS
+from data_formulator.cache_utils import (
+    make_cache_key,
+    get_cache_entry,
+    set_cache_entry,
+    invalidate_cache_prefix,
+)
 
 import re
 from typing import Tuple
@@ -28,13 +35,56 @@ logger = logging.getLogger(__name__)
 import os
 import tempfile
 
+MAX_CREATE_TABLE_ROWS = 1_000_000
+
 tables_bp = Blueprint('tables', __name__, url_prefix='/api/tables')
+
+
+def _df_to_records_iso(df: pd.DataFrame):
+    """Convert a DataFrame to list-of-dicts with ISO-formatted temporal values.
+
+    This replaces the previous ``to_json(..., date_format='iso') + json.loads`` path
+    with a more direct DataFrame -> Python objects conversion while preserving
+    ISO string formatting for values that expose an ``isoformat`` method.
+    """
+    records = df.to_dict(orient="records")
+    for row in records:
+        for key, value in list(row.items()):
+            # pandas.Timestamp, datetime.date, datetime.datetime all provide isoformat
+            if hasattr(value, "isoformat"):
+                try:
+                    row[key] = value.isoformat()
+                except Exception:
+                    # Fallback: keep original value if isoformat fails
+                    continue
+    return records
 
 @tables_bp.route('/list-tables', methods=['GET'])
 def list_tables():
-    """List all tables in the current session"""
+    """List all tables in the current session.
+
+    When called with ?light=true, this endpoint will skip loading sample_rows
+    for each table and only return basic metadata (columns, row_count, view_source).
+    """
     try:
+        start_time = time.perf_counter()
+
+        # Support lightweight mode via query param: /api/tables/list-tables?light=true
+        light_param = request.args.get('light', 'false')
+        light = str(light_param).lower() in ('true', '1', 'yes')
+
+        # Per-session, per-mode short TTL cache to avoid重复扫描元数据
+        cache_key = None
+        if 'session_id' in session:
+            session_id = session['session_id']
+            cache_key = make_cache_key(session_id, 'list_tables', f'light={light}')
+            cached_payload = get_cache_entry(cache_key)
+            if cached_payload is not None:
+                logger.info("list_tables cache hit (light=%s)", light)
+                return jsonify(cached_payload)
+
         result = []
+        total_row_count = 0
         with db_manager.connection(session['session_id']) as db:
             table_metadata_list = db.execute("""
                 SELECT database_name, schema_name, table_name, schema_name==current_schema() as is_current_schema, 'table' as object_type 
@@ -45,21 +95,25 @@ def list_tables():
                 FROM duckdb_views()
                 WHERE view_name NOT LIKE 'duckdb_%' AND view_name NOT LIKE 'sqlite_%' AND view_name NOT LIKE 'pragma_%' AND database_name == current_database()
             """).fetchall()
-        
-            
+
+
             for table_metadata in table_metadata_list:
                 [database_name, schema_name, table_name, is_current_schema, object_type] = table_metadata
                 table_name = table_name if is_current_schema else '.'.join([database_name, schema_name, table_name])
                 if database_name in ['system', 'temp']:
                     continue
-                
+
                 try:
                     # Get column information
                     columns = db.execute(f"DESCRIBE {table_name}").fetchall()
                     # Get row count
                     row_count = db.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
-                    sample_rows = db.execute(f"SELECT * FROM {table_name} LIMIT 1000").fetchdf() if row_count > 0 else pd.DataFrame()
-                    
+                    total_row_count += row_count
+
+                    sample_rows_df = None
+                    if not light and row_count > 0:
+                        sample_rows_df = db.execute(f"SELECT * FROM {table_name} LIMIT 1000").fetchdf()
+
                     # Check if this is a view or a table
                     try:
                         # Get both view existence and source in one query
@@ -68,23 +122,45 @@ def list_tables():
                     except Exception as e:
                         # If the query fails, assume it's a regular table
                         view_source = None
-                    
-                    result.append({
+
+                    table_info = {
                         "name": table_name,
                         "columns": [{"name": col[0], "type": col[1]} for col in columns],
                         "row_count": row_count,
-                        "sample_rows": json.loads(sample_rows.to_json(orient='records', date_format='iso')),
                         "view_source": view_source
-                    })
-                    
+                    }
+
+                    # Only include sample_rows payload in non-light mode to avoid
+                    # loading and serializing large datasets on the critical path.
+                    if not light:
+                        table_info["sample_rows"] = (
+                            _df_to_records_iso(sample_rows_df)
+                            if sample_rows_df is not None else []
+                        )
+
+                    result.append(table_info)
+
                 except Exception as e:
                     logger.error(f"Error getting table metadata for {table_name}: {str(e)}")
                     continue
-        
-        return jsonify({
+
+        elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+        logger.info(
+            "list_tables completed in %.1f ms (light=%s, tables=%d, total_rows=%d)",
+            elapsed_ms,
+            light,
+            len(result),
+            total_row_count,
+        )
+
+        payload = {
             "status": "success",
-            "tables": result
-        })
+            "tables": result,
+        }
+        if cache_key is not None:
+            set_cache_entry(cache_key, payload, ttl_seconds=30.0)
+
+        return jsonify(payload)
     except Exception as e:
         safe_msg, status_code = sanitize_db_error_message(e)
         return jsonify({
@@ -209,7 +285,7 @@ def sample_table():
         
         return jsonify({
             "status": "success",
-            "rows": json.loads(result.to_json(orient='records', date_format='iso')),
+            "rows": _df_to_records_iso(result),
             "total_row_count": total_row_count
         })
     except Exception as e:
@@ -280,31 +356,45 @@ def create_table():
         table_name = request.form.get('table_name')
         if not table_name:
             return jsonify({"status": "error", "message": "No table name provided"}), 400
-        
+
         df = None
+        use_duckdb_file_reader = False
+        file_extension = None
+        uploaded_file = None
+
         if 'file' in request.files:
-            file = request.files['file']
-            # Read file based on extension
-            if file.filename.endswith('.csv'):
-                df = pd.read_csv(file)
-            elif file.filename.endswith(('.xlsx', '.xls')):
-                df = pd.read_excel(file)
-            elif file.filename.endswith('.json'):
-                df = pd.read_json(file)
+            uploaded_file = request.files['file']
+            filename = uploaded_file.filename or ''
+            file_extension = os.path.splitext(filename.lower())[1]
+
+            # 对大文件友好的路径：CSV/JSON 直接交给 DuckDB read_* 处理，避免 pandas DataFrame
+            if file_extension == '.csv' or file_extension == '.json':
+                use_duckdb_file_reader = True
+            elif file_extension in ('.xlsx', '.xls'):
+                df = pd.read_excel(uploaded_file)
+                original_rows = len(df)
+                if original_rows > MAX_CREATE_TABLE_ROWS:
+                    logger.info(
+                        "create_table: Excel input truncated from %d to %d rows", 
+                        original_rows,
+                        MAX_CREATE_TABLE_ROWS,
+                    )
+                    df = df.iloc[:MAX_CREATE_TABLE_ROWS].copy()
             else:
                 return jsonify({"status": "error", "message": "Unsupported file format"}), 400
         else:
+            # raw_data 通常为较小的 JSON（前端对象数组），继续使用 pandas DataFrame 构造
             raw_data = request.form.get('raw_data')
             try:
                 df = pd.DataFrame(json.loads(raw_data))
             except Exception as e:
                 return jsonify({"status": "error", "message": f"Invalid JSON data: {str(e)}, it must be in the format of a list of dictionaries"}), 400
 
-        if df is None:
+        if not use_duckdb_file_reader and df is None:
             return jsonify({"status": "error", "message": "No data provided"}), 400
 
         sanitized_table_name = sanitize_table_name(table_name)
-            
+
         with db_manager.connection(session['session_id']) as db:
             # Check if table exists and generate unique name if needed
             base_name = sanitized_table_name
@@ -318,16 +408,59 @@ def create_table():
                 sanitized_table_name = f"{base_name}_{counter}"
                 counter += 1
 
-            # Create table
-            db.register('df_temp', df)
-            db.execute(f"CREATE TABLE {sanitized_table_name} AS SELECT * FROM df_temp")
-            db.execute("DROP VIEW df_temp")  # Drop the temporary view after creating the table
-            
+            # 根据不同路径创建 DuckDB 表，并获取行数和列信息
+            if use_duckdb_file_reader:
+                # 将上传文件落盘为临时文件，由 DuckDB read_* 直接读取
+                if file_extension not in ('.csv', '.json') or uploaded_file is None:
+                    return jsonify({"status": "error", "message": "Unsupported file format"}), 400
+
+                with tempfile.NamedTemporaryFile(delete=False, suffix=file_extension) as tmp:
+                    temp_path = tmp.name
+                    uploaded_file.save(temp_path)
+
+                try:
+                    if file_extension == '.csv':
+                        db.execute(
+                            f"CREATE TABLE {sanitized_table_name} AS SELECT * FROM read_csv_auto(?) LIMIT {MAX_CREATE_TABLE_ROWS}",
+                            [temp_path],
+                        )
+                    elif file_extension == '.json':
+                        db.execute(
+                            f"CREATE TABLE {sanitized_table_name} AS SELECT * FROM read_json_auto(?) LIMIT {MAX_CREATE_TABLE_ROWS}",
+                            [temp_path],
+                        )
+
+                    row_count = db.execute(f"SELECT COUNT(*) FROM {sanitized_table_name}").fetchone()[0]
+                    columns = [col[0] for col in db.execute(f"DESCRIBE {sanitized_table_name}").fetchall()]
+                    if row_count >= MAX_CREATE_TABLE_ROWS:
+                        logger.info(
+                            "create_table: CSV/JSON input reached MAX_CREATE_TABLE_ROWS=%d (table=%s)",
+                            MAX_CREATE_TABLE_ROWS,
+                            sanitized_table_name,
+                        )
+                finally:
+                    try:
+                        os.remove(temp_path)
+                    except Exception:
+                        logger.warning("Failed to remove temporary upload file: %s", temp_path)
+            else:
+                # pandas DataFrame 路径：Excel 文件或 raw_data JSON
+                db.register('df_temp', df)
+                db.execute(f"CREATE TABLE {sanitized_table_name} AS SELECT * FROM df_temp")
+                db.execute("DROP VIEW df_temp")  # Drop the temporary view after creating the table
+
+                row_count = len(df)
+                columns = list(df.columns)
+
+            session_id = session['session_id']
+            invalidate_cache_prefix((session_id, 'list_tables'))
+            invalidate_cache_prefix((session_id, 'analyze_table'))
+
             return jsonify({
                 "status": "success",
                 "table_name": sanitized_table_name,
-                "row_count": len(df),
-                "columns": list(df.columns),
+                "row_count": row_count,
+                "columns": columns,
                 "original_name": base_name,  # Include the original name in response
                 "is_renamed": base_name != sanitized_table_name  # Flag indicating if name was changed
             })
@@ -368,7 +501,11 @@ def drop_table():
                     "status": "error",
                     "message": f"Table/view '{table_name}' does not exist"
                 }), 404
-        
+
+            session_id = session['session_id']
+            invalidate_cache_prefix((session_id, 'list_tables'))
+            invalidate_cache_prefix((session_id, 'analyze_table'))
+
             return jsonify({
                 "status": "success",
                 "message": f"Table/view {table_name} dropped"
@@ -423,6 +560,8 @@ def upload_db_file():
             
             # Update the db_manager's file mapping
             db_manager._db_files[session_id] = db_file_path
+
+            invalidate_cache_prefix((session_id,))
             
         except Exception as db_error:
             # Clean up temp file
@@ -513,6 +652,9 @@ def reset_db_file():
 
         logger.info(f"session_id: {session_id}")
         
+        # Ensure any cached connection for this session is closed in this thread
+        db_manager.close_session(session_id)
+        
         # First check if there's a reference in db_manager
         if session_id in db_manager._db_files:
             db_file_path = db_manager._db_files[session_id]
@@ -533,6 +675,8 @@ def reset_db_file():
         main_db_path = os.path.join(tempfile.gettempdir(), f"df_{session_id}.db")
         if os.path.exists(main_db_path):
             os.remove(main_db_path)
+
+        invalidate_cache_prefix((session_id,))
 
         return jsonify({
             "status": "success",
@@ -557,7 +701,18 @@ def analyze_table():
         
         if not table_name:
             return jsonify({"status": "error", "message": "No table name provided"}), 400
-        
+
+        cache_key = None
+        if 'session_id' in session:
+            session_id = session['session_id']
+            cache_key = make_cache_key(session_id, 'analyze_table', table_name)
+            cached_payload = get_cache_entry(cache_key)
+            if cached_payload is not None:
+                logger.info("analyze_table cache hit (table=%s)", table_name)
+                return jsonify(cached_payload)
+
+        start_time = time.perf_counter()
+
         with db_manager.connection(session['session_id']) as db:
         
             # Get column information
@@ -612,12 +767,24 @@ def analyze_table():
                     "type": col_type,
                     "statistics": stats_dict
                 })
-        
-        return jsonify({
+
+        elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+        logger.info(
+            "analyze_table completed in %.1f ms (table=%s, columns=%d)",
+            elapsed_ms,
+            table_name,
+            len(stats),
+        )
+
+        payload = {
             "status": "success",
             "table_name": table_name,
-            "statistics": stats
-        })
+            "statistics": stats,
+        }
+        if cache_key is not None:
+            set_cache_entry(cache_key, payload, ttl_seconds=60.0)
+
+        return jsonify(payload)
     
     except Exception as e:
         logger.error(f"Error analyzing table: {str(e)}")
@@ -726,6 +893,25 @@ def data_loader_list_tables():
         if data_loader_type not in DATA_LOADERS:
             return jsonify({"status": "error", "message": f"Invalid data loader type. Must be one of: {', '.join(DATA_LOADERS.keys())}"}), 400
 
+        cache_key = None
+        if 'session_id' in session:
+            session_id = session['session_id']
+            try:
+                params_signature = json.dumps(data_loader_params or {}, sort_keys=True, separators=(",", ":"))
+            except TypeError:
+                params_signature = str(data_loader_params)
+            cache_key = make_cache_key(
+                session_id,
+                'data_loader_list_tables',
+                data_loader_type,
+                table_filter or '',
+                params_signature,
+            )
+            cached_payload = get_cache_entry(cache_key)
+            if cached_payload is not None:
+                logger.info("data_loader_list_tables cache hit (type=%s, filter=%s)", data_loader_type, table_filter)
+                return jsonify(cached_payload)
+
         with db_manager.connection(session['session_id']) as duck_db_conn:
             data_loader = DATA_LOADERS[data_loader_type](data_loader_params, duck_db_conn)
             
@@ -735,10 +921,14 @@ def data_loader_list_tables():
             else:
                 tables = data_loader.list_tables()
 
-            return jsonify({
+            payload = {
                 "status": "success",
-                "tables": tables
-            })
+                "tables": tables,
+            }
+            if cache_key is not None:
+                set_cache_entry(cache_key, payload, ttl_seconds=60.0)
+
+            return jsonify(payload)
 
     except Exception as e:
         logger.error(f"Error listing tables from data loader: {str(e)}")
@@ -765,6 +955,10 @@ def data_loader_ingest_data():
         with db_manager.connection(session['session_id']) as duck_db_conn:
             data_loader = DATA_LOADERS[data_loader_type](data_loader_params, duck_db_conn)
             data_loader.ingest_data(table_name)
+
+            session_id = session['session_id']
+            invalidate_cache_prefix((session_id, 'list_tables'))
+            invalidate_cache_prefix((session_id, 'analyze_table'))
 
             return jsonify({
                 "status": "success",

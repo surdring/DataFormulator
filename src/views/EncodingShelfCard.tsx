@@ -24,10 +24,6 @@ import {
     Chip,
     Autocomplete,
     Menu,
-    alpha,
-    useTheme,
-    SxProps,
-    Theme,
     CircularProgress,
     Button,
     Dialog,
@@ -35,6 +31,7 @@ import {
     DialogContent,
     DialogActions,
 } from '@mui/material';
+import { alpha, useTheme, SxProps, Theme } from '@mui/material/styles';
 
 import React from 'react';
 import { ThinkingBufferEffect } from '../components/FunComponents';
@@ -48,7 +45,7 @@ import { createDictTable, DictTable } from "../components/ComponentType";
 import { getUrls, resolveChartFields, getTriggers, assembleVegaChart, resolveRecommendedChart } from '../app/utils';
 import { EncodingBox } from './EncodingBox';
 
-import { ChannelGroups, CHART_TEMPLATES, getChartChannels, getChartTemplate } from '../components/ChartTemplates';
+import { ChannelGroups, CHART_TEMPLATES, getChartChannels, getChartGroupLabel, getChartTemplate, getChartTypeLabel } from '../components/ChartTemplates';
 import { checkChartAvailability, getDataTable } from './VisualizationView';
 import TableRowsIcon from '@mui/icons-material/TableRowsOutlined';
 import ChangeCircleOutlinedIcon from '@mui/icons-material/ChangeCircleOutlined';
@@ -432,14 +429,18 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
     const isLoadingIdeas = currentState.isLoading;
     
     // Helper functions to update current chart's state
-    const setIdeas = (ideas: ChartIdea[]) => {
+    const setIdeas = (updater: ChartIdea[] | ((prev: ChartIdea[]) => ChartIdea[])) => {
         setChartState(prev => {
             const prevForChart: ChartIdeaState = prev[chartId] || {
                 ideas: [],
                 thinkingBuffer: "",
                 isLoading: false
             };
-            const nextForChart: ChartIdeaState = { ...prevForChart, ideas };
+            const nextIdeas =
+                typeof updater === 'function'
+                    ? (updater as (prev: ChartIdea[]) => ChartIdea[])(prevForChart.ideas)
+                    : updater;
+            const nextForChart: ChartIdeaState = { ...prevForChart, ideas: nextIdeas };
             const next = { ...prev, [chartId]: nextForChart };
             globalChartIdeaState[chartId] = nextForChart;
             return next;
@@ -561,8 +562,28 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                 throw new Error('No root table found');
             }
 
+            // 注意：Redux state 中的 rows 可能经过冻结/不可扩展处理（例如 Immer/dev 工具），
+            // 直接交给 Vega 时，Vega 在数据对象上写入内部 Symbol(vega_id) 会触发
+            // "object is not extensible"。这里为 PNG 导出专门做一次浅拷贝，
+            // 生成可扩展的普通对象，避免影响正常渲染路径。
+            // 同时做 Array 类型保护，避免在 rows 非数组时调用 map 触发运行时错误。
+            const safeRowsForPng = Array.isArray(currentTable.rows)
+                ? currentTable.rows.map((row: any) => ({ ...row }))
+                : [];
+
             let chartAvailable = checkChartAvailability(chart, conceptShelfItems, currentTable.rows);
-            let currentChartPng = chartAvailable ? await vegaLiteSpecToPng(assembleVegaChart(chart.chartType, chart.encodingMap, activeFields, currentTable.rows, currentTable.metadata, 20)) : undefined;
+            let currentChartPng = chartAvailable
+                ? await vegaLiteSpecToPng(
+                    assembleVegaChart(
+                        chart.chartType,
+                        chart.encodingMap,
+                        activeFields,
+                        safeRowsForPng,
+                        currentTable.metadata,
+                        20
+                    )
+                )
+                : undefined;
 
             const token = String(Date.now());
             const messageBody = JSON.stringify({
@@ -570,6 +591,7 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                 model: activeModel,
                 input_tables: [{
                     name: rootTable.virtual?.tableId || rootTable.id.replace(/\.[^/.]+$/, ""),
+                    columns: rootTable.names,
                     rows: rootTable.rows,
                     attached_metadata: rootTable.attachedMetadata
                 }],
@@ -608,25 +630,33 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
 
             const decoder = new TextDecoder();
 
-            let lines: string[] = [];
             let buffer = '';
+            let receivedAny = false;
 
-            let updateState = (lines: string[]) => {
+            const handleDataPayload = (dataPayload: string) => {
+                let block: any;
+                try {
+                    block = JSON.parse(dataPayload.trim());
+                } catch (e) {
+                    console.warn('Failed to parse visualization idea JSON chunk:', dataPayload.slice(0, 400));
+                    return;
+                }
 
-                let dataBlocks = lines
-                    .map(line => {
-                        try { return JSON.parse(line.trim()); } catch (e) { return null; }})
-                    .filter(block => block != null);
+                if (block.type !== "question") {
+                    return;
+                }
 
-                let questions = dataBlocks.filter(block => block.type == "question").map(block => ({
+                receivedAny = true;
+
+                const questions = [{
                     text: block.text,
                     goal: block.goal,
-                    difficulty: block.difficulty,
+                    difficulty: block.difficulty as 'easy' | 'medium' | 'hard',
                     tag: block.tag
-                }));
+                }];
 
-                setIdeas(questions);
-            }
+                setIdeas(prev => [...prev, ...questions]);
+            };
 
             try {
                 while (true) {
@@ -635,33 +665,51 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                     if (done) { break; }
 
                     buffer += decoder.decode(value, { stream: true });
-                    let newLines = buffer.split('data: ').filter(line => line.trim() !== "");
 
-                    buffer = newLines.pop() || '';
-                    if (newLines.length > 0) {
-                        lines.push(...newLines);
-                        updateState(lines);
+                    // Parse SSE events: events are separated by a blank line (\n\n)
+                    let events = buffer.split("\n\n");
+                    buffer = events.pop() || '';
+
+                    for (const ev of events) {
+                        const evLines = ev.split("\n");
+                        const dataPayload = evLines
+                            .filter(l => l.startsWith("data:"))
+                            .map(l => l.slice("data:".length).trim())
+                            .join("\n");
+
+                        if (dataPayload) {
+                            handleDataPayload(dataPayload);
+                        }
                     }
-                    setThinkingBuffer(buffer.replace(/^data: /, ""));
+
+                    setThinkingBuffer(buffer.slice(-200));
                 }
             } finally {
                 reader.releaseLock();
             }
 
-            lines.push(buffer);
-            updateState(lines);
+            // Flush remaining buffer
+            if (buffer.trim()) {
+                const evLines = buffer.split("\n");
+                const dataPayload = evLines
+                    .filter(l => l.startsWith("data:"))
+                    .map(l => l.slice("data:".length).trim())
+                    .join("\n");
+                if (dataPayload) {
+                    handleDataPayload(dataPayload);
+                }
+            }
 
-            // Process the final result
-            if (lines.length == 0) {
-                throw new Error('No valid results returned from agent');
+            if (!receivedAny) {
+                throw new Error(t('messages.chart.noResultReturned'));
             }
         } catch (error) {
             dispatch(dfActions.addMessages({
                 "timestamp": Date.now(),
                 "type": "error",
                 "component": "encoding shelf",
-                "value": "Failed to get ideas from the exploration agent. Please try again.",
-                "detail": error instanceof Error ? error.message : 'Unknown error'
+                "value": t('messages.chart.ideasFailed'),
+                "detail": error instanceof Error ? error.message : t('messages.common.unknownError')
             }));
         } finally {
             setIsLoadingIdeas(false);
@@ -724,6 +772,7 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
             input_tables: actionTables.map(t => {
                 return { 
                     name: t.virtual?.tableId || t.id.replace(/\.[^/.]+$/ , ""), 
+                    columns: t.names,
                     rows: t.rows, 
                     attached_metadata: t.attachedMetadata 
                 }}),
@@ -758,6 +807,7 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                     input_tables: actionTables.map(t => {
                         return { 
                             name: t.virtual?.tableId || t.id.replace(/\.[^/.]+$/ , ""), 
+                            columns: t.names,
                             rows: t.rows, 
                             attached_metadata: t.attachedMetadata 
                         }}),
@@ -778,6 +828,7 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                     input_tables: actionTables.map(t => {
                         return { 
                             name: t.virtual?.tableId || t.id.replace(/\.[^/.]+$/ , ""), 
+                            columns: t.names,
                             rows: t.rows, 
                             attached_metadata: t.attachedMetadata 
                         }}),
@@ -838,9 +889,24 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                             let candidate = candidates[0];
                             let code = candidate["code"];
                             let rows = candidate["content"]["rows"];
+                            let resultColumns = candidate?.["content"]?.["columns"];
                             let dialog = candidate["dialog"];
                             let refinedGoal = candidate['refined_goal']
                             let displayInstruction = refinedGoal["display_instruction"];
+
+                            const safeRows = Array.isArray(rows) ? rows : [];
+                            const explicitNames = Array.isArray(resultColumns) ? resultColumns : undefined;
+                            if (safeRows.length === 0 && (!explicitNames || explicitNames.length === 0)) {
+                                dispatch(dfActions.addMessages({
+                                    "timestamp": Date.now(),
+                                    "type": "error",
+                                    "component": "chart builder",
+                                    "value": t('messages.chart.formulationFailed'),
+                                    "code": code,
+                                    "detail": t('messages.chart.formulationEmptyResultNoSchema')
+                                }));
+                                return;
+                            }
 
                             // determine the table id for the new table
                             let candidateTableId;
@@ -881,13 +947,18 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                             // PART 2: create new table (or override table)
                             let candidateTable = createDictTable(
                                 candidateTableId, 
-                                rows, 
+                                safeRows, 
                                 { 
                                     code: code, 
                                     source: actionTableIds, 
                                     dialog: dialog, 
                                     trigger: currentTrigger 
-                                }
+                                },
+                                undefined,
+                                false,
+                                'user',
+                                '',
+                                explicitNames
                             )
                             if (candidate["content"]["virtual"] != null) {
                                 candidateTable.virtual = {
@@ -1000,7 +1071,7 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                         "component": "chart builder",
                         "type": "error",
                         "value": t('messages.chart.formulationTimeout').replace('{seconds}', String(config.formulateTimeoutSeconds)),
-                        "detail": "Request exceeded timeout limit"
+                        "detail": t('messages.chart.timeoutDetail')
                     }));
                 } else {
                     console.error(error);
@@ -1255,7 +1326,7 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                                         {typeof t?.icon == 'string' ? <img height="24px" width="24px" src={t?.icon} alt="" role="presentation" /> : 
                                          <Box sx={{width: "24px", height: "24px"}}>{t?.icon}</Box>}
                                         </ListItemIcon>
-                                    <ListItemText sx={{marginLeft: "2px", whiteSpace: "initial"}} slotProps={{primary: {fontSize: 12}}}>{t?.chart}</ListItemText>
+                                    <ListItemText sx={{marginLeft: "2px", whiteSpace: "initial"}} slotProps={{primary: {fontSize: 12}}}>{getChartTypeLabel(t?.chart ?? value)}</ListItemText>
                                 </div>
                             )
                         }}
@@ -1267,7 +1338,7 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                                     lineHeight: 2, 
                                     fontSize: 12,
                                     gridColumn: '1 / -1' // Make subheader span both columns
-                                }} key={group}>{group}</ListSubheader>,
+                                }} key={group}>{getChartGroupLabel(group)}</ListSubheader>,
                                 ...templates.map((t, i) => (
                                     <MenuItem 
                                         sx={{ 
@@ -1296,7 +1367,7 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                                                 slotProps={{primary: {fontSize: 11}}} 
                                                 sx={{ margin: 0 }}
                                             >
-                                                {t.chart}
+                                                {getChartTypeLabel(t.chart)}
                                             </ListItemText>
                                         </Box>
                                     </MenuItem>
@@ -1324,7 +1395,7 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
             <ModeToggleHeader />
             {ideateMode ? (
                 <Box sx={{ padding: 1 }}>
-                    <Tooltip title={`get ideas for visualization`}>
+                    <Tooltip title={t('encoding.tooltip.getIdeasForVisualization')}>
                         <span>
                             <Button 
                                 variant="text"
@@ -1338,7 +1409,7 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                                     textTransform: 'none',
                                 }}
                             >
-                                {isLoadingIdeas ? ThinkingBanner('ideating...') : currentChartIdeas.length > 0 ? "Different ideas?" : "Get Ideas?"} 
+                                {isLoadingIdeas ? ThinkingBanner(t('encoding.ideas.status.ideating')) : currentChartIdeas.length > 0 ? t('encoding.ideas.button.different') : t('encoding.ideas.button.get')} 
                             </Button>
                         </span>
                     </Tooltip>
@@ -1368,35 +1439,34 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                 fontSize: '1.25rem',
                 color: theme.palette.primary.main
             }}>
-                👋 Hello from the developers!
+                {t('encoding.devDialog.title')}
             </DialogTitle>
             <DialogContent>
                 <Typography variant="body1" sx={{ mb: 2 }}>
-                    How did you find this? We're glad you're exploring!
-                    <br />
-                    Drop us a message at{' '}
-                    <Typography
-                        component="a"
-                        href="https://github.com/microsoft/data-formulator"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        sx={{
-                            fontSize: 'inherit',
-                            color: theme.palette.primary.main,
-                            textDecoration: 'none',
-                            fontWeight: 500,
-                            '&:hover': {
-                                textDecoration: 'underline',
-                            }
-                        }}
-                    >
-                        github.com/microsoft/data-formulator
-                    </Typography>
-                    {' '}if you have any questions or feedback.
+                    {t('encoding.devDialog.body')}
+                </Typography>
+                <Typography
+                    component="a"
+                    href="https://github.com/microsoft/data-formulator"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    sx={{
+                        color: theme.palette.primary.main,
+                        textDecoration: 'underline',
+                        fontWeight: 500,
+                        display: 'inline-block',
+                        mb: 2,
+                        textTransform: 'none',
+                    }}
+                >
+                    {t('encoding.devDialog.linkLabel')}
+                </Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                    {t('encoding.devDialog.footer')}
                 </Typography>
             </DialogContent>
-            <DialogActions sx={{ px: 3, pb: 2 }}>
-                <Button 
+            <DialogActions>
+                <Button
                     onClick={() => setDevMessageOpen(false)}
                     variant="contained"
                     sx={{
@@ -1404,7 +1474,7 @@ export const EncodingShelfCard: FC<EncodingShelfCardProps> = function ({ chartId
                         borderRadius: 1.5,
                     }}
                 >
-                    Got it!
+                    {t('common.ok')}
                 </Button>
             </DialogActions>
         </Dialog>

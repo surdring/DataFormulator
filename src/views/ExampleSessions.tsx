@@ -12,6 +12,8 @@ import {
     useTheme,
 } from '@mui/material';
 
+import { t } from '../i18n';
+
 // Example session data for pre-built sessions
 export interface ExampleSession {
     id: string;
@@ -24,29 +26,29 @@ export interface ExampleSession {
 export const exampleSessions: ExampleSession[] = [
     {
         id: 'gas-prices',
-        title: 'Gas Prices',
-        description: 'Weekly gas prices across different grades and formulations',
+        title: t('exampleSessions.gasPrices.title'),
+        description: t('exampleSessions.gasPrices.desc'),
         previewImage: '/gas_prices-thumbnail.webp',
         dataFile: '/df_gas_prices.json',
     },
     {
         id: 'global-energy',
-        title: 'Global Energy',
-        description: 'Explore global energy consumption and CO2 emissions data',
+        title: t('exampleSessions.globalEnergy.title'),
+        description: t('exampleSessions.globalEnergy.desc'),
         previewImage: '/global_energy-thumbnail.webp',
         dataFile: '/df_global_energy.json',
     },
     {
         id: 'movies',
-        title: 'Movies',
-        description: 'Analyze movie performance, budgets, and ratings data',
+        title: t('exampleSessions.movies.title'),
+        description: t('exampleSessions.movies.desc'),
         previewImage: '/movies-thumbnail.webp',
         dataFile: '/df_movies.json',
     },
     {
         id: 'unemployment',
-        title: 'Unemployment',
-        description: 'Unemployment rates across different industries over time',
+        title: t('exampleSessions.unemployment.title'),
+        description: t('exampleSessions.unemployment.desc'),
         previewImage: '/unemployment-thumbnail.webp',
         dataFile: '/df_unemployment.json',
     }

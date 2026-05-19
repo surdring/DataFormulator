@@ -140,53 +140,63 @@ export function extractFieldsFromEncodingMap(encodingMap: EncodingMap, allFields
 export function prepVisTable(table: any[], allFields: FieldItem[], encodingMap: EncodingMap) {
     let { aggregateFields, groupByFields } = extractFieldsFromEncodingMap(encodingMap, allFields);
 
-    let processedTable = [...table];
-
-    let result = processedTable;
-
-    if (aggregateFields.length > 0) {
-        // Step 2: Group by and aggregate
-        let grouped = [];
-        if (groupByFields.length > 0) {
-            grouped = d3.flatGroup(processedTable, ...groupByFields.map(field => (d: any) => d[field]));
-        } else {
-            grouped = [["_default", processedTable]];
-        }
-
-        result = grouped.map(row => {
-            // Last element is the array of grouped items, rest are group values
-
-            const groupValues = row.slice(0, -1);
-            const group = row[row.length - 1];
-            
-            return {
-                // Add group by fields
-                ...Object.fromEntries(groupByFields.map((field, i) => [field, groupValues[i]])),
-                // Add aggregations
-                ...(aggregateFields.some(([_, type]) => type === 'count') 
-                    ? { _count: group.length } 
-                    : {}),
-                ...Object.fromEntries(
-                    aggregateFields
-                        .filter(([fieldName, aggType]) => aggType !== 'count' && fieldName)
-                        .map(([fieldName, aggType]) => {
-                            const values = group.map((r: any) => r[fieldName!]);
-                            const suffix = `_${aggType}`;
-                            const aggFunc = {
-                                'sum': d3.sum,
-                                'max': d3.max,
-                                'min': d3.min,
-                                'mean': d3.mean,
-                                'median': d3.median,
-                                'average': d3.mean,
-                                'mode': d3.mode
-                            }[aggType] as (values: any[]) => number | undefined;
-                            return [fieldName + suffix, aggFunc ? aggFunc(values) : undefined];
-                        })
-                )
-            };
-        });
+    if (!table || table.length === 0) {
+        return table;
     }
+
+    // If there is no aggregation requested, return the original table directly
+    if (aggregateFields.length === 0) {
+        return table;
+    }
+
+    // For very large tables, aggregate on a sampled subset to avoid blocking the UI
+    // This is a best-effort approximation for interactive visualization scenarios
+    const MAX_GROUP_ROWS = 50000;
+    let working = table;
+    if (working.length > MAX_GROUP_ROWS) {
+        working = _.sampleSize(working, MAX_GROUP_ROWS);
+    }
+
+    // Step 2: Group by and aggregate
+    let grouped: any[] = [];
+    if (groupByFields.length > 0) {
+        grouped = d3.flatGroup(working, ...groupByFields.map(field => (d: any) => d[field]));
+    } else {
+        grouped = [["_default", working]];
+    }
+
+    const result = grouped.map(row => {
+        // Last element is the array of grouped items, rest are group values
+        const groupValues = row.slice(0, -1);
+        const group = row[row.length - 1];
+        
+        return {
+            // Add group by fields
+            ...Object.fromEntries(groupByFields.map((field, i) => [field, groupValues[i]])),
+            // Add aggregations
+            ...(aggregateFields.some(([_, type]) => type === 'count') 
+                ? { _count: group.length } 
+                : {}),
+            ...Object.fromEntries(
+                aggregateFields
+                    .filter(([fieldName, aggType]) => aggType !== 'count' && fieldName)
+                    .map(([fieldName, aggType]) => {
+                        const values = group.map((r: any) => r[fieldName!]);
+                        const suffix = `_${aggType}`;
+                        const aggFunc = {
+                            'sum': d3.sum,
+                            'max': d3.max,
+                            'min': d3.min,
+                            'mean': d3.mean,
+                            'median': d3.median,
+                            'average': d3.mean,
+                            'mode': d3.mode
+                        }[aggType] as (values: any[]) => number | undefined;
+                        return [fieldName + suffix, aggFunc ? aggFunc(values) : undefined];
+                    })
+            )
+        };
+    });
 
     return result;
 }
@@ -463,17 +473,20 @@ export const assembleVegaChart = (
     }
 
     // this is the data that will be assembled into the vega chart
-    let values = structuredClone(workingTable);
+    let values: any[] = workingTable;
     if (values.length > 0) {
         let keys = Object.keys(values[0]);
         let temporalKeys = keys.filter((k: string) => 
             tableMetadata[k] && (tableMetadata[k].type == "date" || tableMetadata[k].semanticType == "Year" || tableMetadata[k].semanticType == "Decade"));
         if (temporalKeys.length > 0) {
-            values = values.map((r: any) => { 
+            values = workingTable.map((r: any) => { 
+                const cloned: any = { ...r };
                 for (let temporalKey of temporalKeys) {
-                    r[temporalKey] = String(r[temporalKey]);
+                    if (cloned[temporalKey] != undefined) {
+                        cloned[temporalKey] = String(cloned[temporalKey]);
+                    }
                 }
-                return r;
+                return cloned;
             })
         }
     }

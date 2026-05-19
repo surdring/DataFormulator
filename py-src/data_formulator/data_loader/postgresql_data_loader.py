@@ -151,12 +151,14 @@ class PostgreSQLDataLoader(ExternalDataLoader):
         return json.loads(self.duck_db_conn.execute(query).df().head(10).to_json(orient="records"))
 
     def ingest_data_from_query(self, query: str, name_as: str) -> pd.DataFrame:
-        # Execute the query and get results as a DataFrame
+        # Execute the query directly in DuckDB (through attached Postgres) and create table without往返 pandas
         result, error_message = validate_sql_query(query)
         if not result:
             raise ValueError(error_message)
-        
-        df = self.duck_db_conn.execute(query).df()
-        # Use the base class's method to ingest the DataFrame
-        self.ingest_df_to_duckdb(df, sanitize_table_name(name_as))
-        return df
+
+        sanitized_name = sanitize_table_name(name_as)
+        self.ingest_query_to_duckdb(query, sanitized_name)
+
+        # 为保持返回类型兼容，这里从新建的表中取一个小样本返回 DataFrame
+        sample_df = self.duck_db_conn.execute(f"SELECT * FROM {sanitized_name} LIMIT 10").df()
+        return sample_df

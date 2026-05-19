@@ -391,6 +391,9 @@ export const zhCN: Record<string, string> = {
   "vis.message.autoPrompt": "用自然语言描述你想看的图表，系统会推荐合适的可视化。",
   "vis.message.encodingEmpty": "请在左侧将字段拖入编码通道，或用自然语言描述你想看的图表。",
   "vis.message.chartUnavailable": "当前编码与数据不兼容，请调整字段或聚合方式后重试。",
+  "vis.message.chartUnavailable.missingFields": "当前编码与数据不兼容，缺少字段：{fields}。请调整字段或聚合方式后重试。",
+  "vis.message.chartUnavailable.missingPreparedFields": "当前编码与数据不兼容，聚合后缺少字段：{fields}。请调整字段或聚合方式后重试。",
+  "vis.message.chartUnavailable.noRows": "当前数据为空，无法渲染图表。请先加载或生成数据后重试。",
   "vis.message.synthesisInProgress": "正在根据你的描述生成或更新图表…",
   "vis.message.aiResultWarning": "当前图表基于 AI 生成结果，可能存在偏差，请结合数据仔细核查。",
 
@@ -398,8 +401,16 @@ export const zhCN: Record<string, string> = {
   "vis.zoom.in": "放大图表",
 
   "vis.concepts.title": "派生概念与度量",
+  "vis.concepts.button": "概念",
   "vis.explain.codeTitle": "数据转换代码",
   "vis.explain.explTitle": "数据转换说明",
+
+  // vega-embed actions 菜单
+  "vega.action.svg": "保存为 SVG",
+  "vega.action.png": "保存为 PNG",
+  "vega.action.source": "查看源代码",
+  "vega.action.compiled": "查看编译后的 Vega",
+  "vega.action.editor": "在 Vega 编辑器中打开",
 
   // 其他通用
   "common.ok": "确定",
@@ -486,8 +497,57 @@ export const zhCN: Record<string, string> = {
   "agentRules.exploration.subtitle": "约束智能体在生成问题、探索数据和发现洞见时的行为。",
   "agentRules.saveCoding": "保存代码规则",
   "agentRules.saveExploration": "保存探索规则",
-  "agentRules.coding.placeholder": "示例规则：\n\n## 计算约定\n- ROI（投资回报率）统一按 (revenue - cost) / cost 计算。\n- 对日期字段做移动平均时，默认使用 7 天窗口。\n- 做预测任务时，默认先尝试线性模型。\n\n## 编码规范\n- 字符串列中用 '-' 代表缺失值时，统一转换为 ''.\n- 日期统一格式化为 'YYYY-MM-DD'。",
+  "agentRules.coding.placeholder": "示例规则：\n\n## 计算约定\n- ROI（投资回报率）统一按 (revenue - cost) / cost 计算。\n- 对日期字段做移动平均时，默认使用 7 天窗口。\n- 做预测任务时，默认先尝试线性模型。\n\n## 编码规范\n- 字符串列中用 '-' 代表缺失值时，统一转换为 ''.\n- 日期统一格式化为 'YYYY-MM-DD'.",
   "agentRules.exploration.placeholder": "示例规则：\n\n## 简洁优先\n- 问题要简明清晰，不要过度复杂化探索路径。\n\n## 提问生成\n- 当发现明显异常值时，生成问题进一步分析这些异常。\n\n## 领域知识\n- 在探索大规模商品数据时，优先关注按不同指标排序的前 20 名。",
+
+  // 图表类型 / 分组名称（仅用于展示，不影响内部 chartType ID）
+  "chartType.auto": "自动",
+  "chartType.table": "表格",
+  "chartType.scatterPlot": "散点图",
+  "chartType.linearRegression": "线性回归",
+  "chartType.rangedDotPlot": "区间点图",
+  "chartType.boxplot": "箱线图",
+  "chartType.barChart": "柱状图",
+  "chartType.pyramidChart": "金字塔图",
+  "chartType.groupedBarChart": "分组柱状图",
+  "chartType.stackedBarChart": "堆叠柱状图",
+  "chartType.histogram": "直方图",
+  "chartType.heatmap": "热力图",
+  "chartType.usMapWithPoints": "美国地图（散点）",
+  "chartType.pieChart": "饼图",
+  "chartType.lineChart": "折线图",
+  "chartType.dottedLineChart": "点线图",
+  "chartType.customPoint": "自定义点图",
+  "chartType.customLine": "自定义折线图",
+  "chartType.customBar": "自定义柱状图",
+  "chartType.customRect": "自定义矩形",
+  "chartType.customArea": "自定义面积图",
+
+  "chartGroup.table": "表格",
+  "chartGroup.scatter": "散点",
+  "chartGroup.bar": "柱状",
+  "chartGroup.map": "地图",
+  "chartGroup.pie": "饼图",
+  "chartGroup.line": "折线",
+  "chartGroup.custom": "自定义",
+
+  // 可视化视图
+  "vis.sample.adjustSampleSize": "调整采样大小：{current} / {total} 行",
+  "vis.sample.aria.sampleSize": "采样大小",
+  "vis.sample.button.resample": "重新采样",
+  "vis.codeView.title": "数据转换代码",
+  "vis.codeExplanation.title": "数据转换解释",
+  "vis.chartSelection.startWithChartType": "或，从一个图表类型开始",
+
+  // 数据线程 / DataThread
+  "dataThread.title": "数据线程",
+  "dataThread.tooltip.jumpToThread": "跳转到线程 {index}",
+  "dataThread.tooltip.jumpToThreadRange": "跳转到线程 {label}",
+  "dataThread.tooltip.collapse": "收起",
+  "dataThread.tooltip.expand": "展开",
+
+  // 编码面板 / EncodingShelf
+  "encoding.tooltip.getIdeasForVisualization": "获取可视化灵感",
 
   // 数据线程 / DataThread
   "dataThread.metadata.title.prefix": "为 ",
@@ -501,6 +561,7 @@ export const zhCN: Record<string, string> = {
   "dataThread.agent.tooltip.delete": "删除消息",
   "dataThread.tableName.tooltip.edit": "编辑表名",
   "dataThread.chart.tooltip.delete": "删除图表",
+  "dataThread.threadLabel": "线程 - {index}",
 
   // 数据加载聊天（DataLoadingChat）
   "dataLoading.thinking": "正在提取数据…",
@@ -534,9 +595,14 @@ export const zhCN: Record<string, string> = {
 
   // 系统消息 / Snackbar
   "messages.panel.tooltip.view": "查看系统消息",
-  "messages.panel.header": "系统消息 ({count})",
-  "messages.panel.clearAll": "清空所有消息",
-  "messages.panel.empty": "当前还没有消息",
+  "messages.panel.header": "系统消息（{count}）",
+  "messages.panel.clearAll": "清空全部",
+  "messages.panel.empty": "暂无系统消息",
+  "messages.panel.details": "详情",
+
+  "messages.component.chartBuilder": "图表构建",
+  "messages.component.encodingShelf": "编码面板",
+  "messages.component.dataFormulator": "数据整理",
   "messages.detail.section": "[详情]",
   "messages.code.section": "[生成的代码]",
   "messages.last.detail.section": "[详情]",
@@ -548,6 +614,8 @@ export const zhCN: Record<string, string> = {
   "messages.example.loadFailed": "加载示例会话失败：",
   "messages.chart.noTable": "尚未选择用于生成图表的数据表。",
   "messages.chart.formulationFailed": "数据整理失败，请重试。",
+  "messages.chart.formulationEmptyResultNoSchema": "结果为空且未返回表结构（columns）。请检查所选数据表是否有数据并包含所需字段。",
+  "messages.chart.formulationDisplayInstruction": "数据整理：\"{instruction}\"",
   "messages.chart.formulationSuccess": "字段 {fields} 的数据整理已完成。",
   "messages.chart.ideasFailed": "获取探索建议失败，请稍后重试。",
   "messages.chart.stepCompleted.prefix": "探索步骤 ",
@@ -563,6 +631,7 @@ export const zhCN: Record<string, string> = {
   "messages.encoding.autoSortServerFailed": "由于服务器问题，无法完成智能排序。",
   "messages.chart.noResultReturned": "未从智能体获得有效结果，请重试。",
   "messages.chart.formulationTimeout": "数据整理在 {seconds} 秒后超时。请尝试拆分任务、更换模型或提高超时时间。",
+  "messages.chart.timeoutDetail": "请求超过超时时间限制",
   "messages.dataLoading.noResultReturned": "未能从响应中提取出有效的数据表。",
   "messages.dataLoading.stoppedByUser": "已按你的请求停止生成。",
   "messages.dataLoading.serverError.prefix": "服务器在处理数据时出错：",
@@ -572,6 +641,16 @@ export const zhCN: Record<string, string> = {
   "messages.concept.candidatesFound": "为概念 \"{name}\" 找到 {count} 个候选转换。",
   "messages.concept.candidatesEmpty": "未能为概念 \"{name}\" 找到合适的转换，请重试。",
   "messages.concept.generateFailed": "无法生成期望的转换，请重试。",
+
+  // 示例会话 / ExampleSessions
+  "exampleSessions.gasPrices.title": "油价",
+  "exampleSessions.gasPrices.desc": "不同标号与配方的每周油价走势",
+  "exampleSessions.globalEnergy.title": "全球能源",
+  "exampleSessions.globalEnergy.desc": "探索全球能源消耗与二氧化碳排放数据",
+  "exampleSessions.movies.title": "电影",
+  "exampleSessions.movies.desc": "分析电影票房、预算与评分数据",
+  "exampleSessions.unemployment.title": "失业率",
+  "exampleSessions.unemployment.desc": "不同行业的失业率随时间变化",
 
   // 页脚
   "footer.privacy": "隐私和 Cookie",

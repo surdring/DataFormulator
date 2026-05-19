@@ -12,7 +12,9 @@ export type AppDispatch = typeof store.dispatch
 const persistConfig = {
     key: 'root',
     //storage,
-    storage: localforage
+    storage: localforage,
+    // Only persist lightweight configuration and model-related fields
+    whitelist: ['config', 'models', 'selectedModelId', 'agentRules', 'serverConfig'],
 }
 
 const persistedReducer = persistReducer(persistConfig, dataFormulatorReducer)

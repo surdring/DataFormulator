@@ -4,7 +4,7 @@
 import time
 import json
 
-from data_formulator.agents.agent_utils import generate_data_summary, extract_code_from_gpt_response
+from data_formulator.agents.agent_utils import generate_data_summary, extract_code_from_gpt_response, df_to_records_safe
 import data_formulator.py_sandbox as py_sandbox
 
 import traceback
@@ -114,7 +114,7 @@ class PyConceptDeriveAgent(object):
         
         time_start = time.time()
         ###### the part that calls open_ai
-        response = self.client.get_completion(messages = messages)
+        response = self.client.get_completion(messages = messages, max_tokens=1536)
         time_end = time.time()
         logger.info(f"time taken to get response: {time_end - time_start} seconds")
 
@@ -134,8 +134,9 @@ class PyConceptDeriveAgent(object):
                     result =  py_sandbox.run_derive_concept(code_str, output_field, input_table['rows'], self.exec_python_in_subprocess)
 
                     if result['status'] == 'ok':
+                        result_df = result['content']
                         result['content'] = {
-                            'rows': json.loads(result['content'].to_json(orient='records')),
+                            'rows': df_to_records_safe(result_df),
                         }
                     else:
                         print(result['content'])

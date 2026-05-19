@@ -9,9 +9,10 @@ import Tabs from '@mui/material/Tabs';
 import Tab from '@mui/material/Tab';
 import Typography from '@mui/material/Typography';
 import Box from '@mui/material/Box';
-import { alpha, Button, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, 
-         IconButton, Input, CircularProgress, LinearProgress, Paper, TextField, useTheme, 
+import { Button, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, 
+         IconButton, Input, CircularProgress, LinearProgress, Paper, TextField, 
          Card, Tooltip, Link} from '@mui/material';
+import { alpha, useTheme } from '@mui/material/styles';
 import { CustomReactTable } from './ReactTable';
 import { DictTable } from "../components/ComponentType";
 
@@ -272,7 +273,7 @@ export const DatasetSelectionDialog: React.FC<{ buttonElement: any }> = function
                 open={tableDialogOpen}
                 sx={{ '& .MuiDialog-paper': { maxWidth: '100%', maxHeight: 840, minWidth: 800 } }}
             >
-                <DialogTitle sx={{display: "flex"}}>Explore
+                <DialogTitle sx={{display: "flex"}}>{t('viewMode.explore')}
                     <IconButton
                         sx={{marginLeft: "auto"}}
                         edge="start"
@@ -383,10 +384,19 @@ export const TableUploadDialog: React.FC<TableUploadDialogProps> = ({ buttonElem
                         const arrayBuffer = e.target?.result as ArrayBuffer;
                         if (arrayBuffer) {
                             try {
-                                let tables = await loadBinaryDataWrapper(uniqueName, arrayBuffer);
+                                let tables = await loadBinaryDataWrapper(uniqueName, arrayBuffer, file.name);
                                 for (let table of tables) {
                                     dispatch(dfActions.loadTable(table));
                                     dispatch(fetchFieldSemanticType(table));
+                                }
+                                const LARGE_EXCEL_BYTES = 10 * 1024 * 1024;
+                                if (file.size > LARGE_EXCEL_BYTES && tables.length > 0) {
+                                    dispatch(dfActions.addMessages({
+                                        "timestamp": Date.now(),
+                                        "type": "info",
+                                        "component": "data loader",
+                                        "value": `Excel file ${file.name} is large. Only the first 10000 rows and 100 columns of each sheet were loaded for preview to protect performance.`
+                                    }));
                                 }
                                 if (tables.length == 0) {
                                     dispatch(dfActions.addMessages({
@@ -527,28 +537,28 @@ export const TableURLDialog: React.FC<TableURLDialogProps> = ({ buttonElement, d
     let dialog = <Dialog key="table-url-dialog" onClose={()=>{setDialogOpen(false)}} open={dialogOpen}
             sx={{ '& .MuiDialog-paper': { maxWidth: '80%', maxHeight: 800, minWidth: 800 } }} disableRestoreFocus
         >
-            <DialogTitle  sx={{display: "flex"}}>Upload data URL
+            <DialogTitle sx={{display: "flex"}}>{t('dataset.urlDialog.title')}
                 <IconButton
                     sx={{marginLeft: "auto"}}
                     edge="start"
                     size="small"
                     color="inherit"
-                    onClick={()=>{ setDialogOpen(false); }}
+                    onClick={() => {setDialogOpen(false)}}
                     aria-label="close"
                 >
                     <CloseIcon fontSize="inherit"/>
                 </IconButton>
             </DialogTitle>
             <DialogContent sx={{overflowX: "hidden", padding: 2, display: "flex", flexDirection: "column"}} dividers>
-                <TextField error={tableURL != "" && !hasValidSuffix} autoFocus placeholder='Please enter URL of the dataset' 
-                            helperText={hasValidSuffix ? "" : "the url should links to a csv, tsv or json file"}
+                <TextField error={tableURL != "" && !hasValidSuffix} autoFocus placeholder={t('dataset.urlDialog.placeholder')} 
+                            helperText={hasValidSuffix ? "" : t('dataset.urlDialog.helper.invalid')}
                             sx={{marginBottom: 1}} size="small" value={tableURL} onChange={(event) => { setTableURL(event.target.value.trim()); }} 
                             id="dataset-url" label={t('dataset.urlDialog.label')} variant="outlined" />
             </ DialogContent>
             <DialogActions>
                 <Button variant="contained" size="small" onClick={()=>{ setDialogOpen(false); }}>{t('common.cancel')}</Button>
                 <Button variant="contained" size="small" onClick={()=>{ setDialogOpen(false); handleSubmitContent(); }} >
-                    upload
+                    {t('common.load')}
                 </Button>
             </DialogActions>
         </Dialog>;

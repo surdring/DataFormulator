@@ -148,7 +148,7 @@ class DataCleanAgent(object):
         ]
         
         ###### the part that calls open_ai
-        response = self.client.get_completion(messages = messages)
+        response = self.client.get_completion(messages = messages, max_tokens=2048)
 
         candidates = []
         for choice in response.choices:

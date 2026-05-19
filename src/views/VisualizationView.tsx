@@ -38,6 +38,7 @@ import _ from 'lodash';
 import ButtonGroup from '@mui/material/ButtonGroup';
 
 import embed from 'vega-embed';
+import * as vega from 'vega';
 
 import '../scss/VisualizationView.scss';
 import { useDispatch, useSelector } from 'react-redux';
@@ -63,7 +64,7 @@ import CloudQueueIcon from '@mui/icons-material/CloudQueue';
 import InfoIcon from '@mui/icons-material/Info';
 import CasinoIcon from '@mui/icons-material/Casino';
 
-import { CHART_TEMPLATES, getChartTemplate } from '../components/ChartTemplates';
+import { ChannelGroups, CHART_TEMPLATES, getChartChannels, getChartTemplate, getChartTypeLabel } from '../components/ChartTemplates';
 
 import Prism from 'prismjs'
 import 'prismjs/components/prism-python' // Language
@@ -200,6 +201,30 @@ export let checkChartAvailabilityOnPreparedData = (chart: Chart, conceptShelfIte
     return visFieldsFinalNames.length > 0 && visTableRows.length > 0 && visFieldsFinalNames.every(name => Object.keys(visTableRows[0]).includes(name));
 }
 
+export let getMissingPreparedFieldNames = (chart: Chart, conceptShelfItems: FieldItem[], visTableRows: any[]) => {
+    if (!visTableRows || visTableRows.length === 0) {
+        return [] as string[];
+    }
+
+    const requiredNames = Object.keys(chart.encodingMap)
+        .filter(key => chart.encodingMap[key as keyof EncodingMap].fieldID != undefined)
+        .map(key => [chart.encodingMap[key as keyof EncodingMap].fieldID, chart.encodingMap[key as keyof EncodingMap].aggregate])
+        .map(([id, aggregate]) => {
+            const field = conceptShelfItems.find(f => f.id == id);
+            if (!field) {
+                return undefined;
+            }
+            if (aggregate) {
+                return aggregate == "count" ? "_count" : `${field.name}_${aggregate}`;
+            }
+            return field.name;
+        })
+        .filter((x): x is string => !!x);
+
+    const existing = new Set(Object.keys(visTableRows[0] || {}));
+    return requiredNames.filter(name => !existing.has(name));
+}
+
 export let checkChartAvailability = (chart: Chart, conceptShelfItems: FieldItem[], visTableRows: any[]) => {
     let visFieldIds = Object.keys(chart.encodingMap)
             .filter(key => chart.encodingMap[key as keyof EncodingMap].fieldID != undefined)
@@ -254,7 +279,9 @@ export let SampleSizeEditor: FC<{
         >
             <Box sx={{ p: 2, width: 300 }}>
                 <Typography fontSize="small" gutterBottom>
-                    Adjust sample size: {localSampleSize} / {totalSize} rows
+                    {t('vis.sample.adjustSampleSize')
+                        .replace('{current}', String(localSampleSize))
+                        .replace('{total}', String(totalSize))}
                 </Typography>
                 <Box sx={{ display: 'flex', flexDirection: 'row', alignItems: 'center' }}>
                     <Typography variant="caption" color="text.secondary" sx={{ mr: 1 }}>100</Typography>
@@ -266,14 +293,14 @@ export let SampleSizeEditor: FC<{
                         value={localSampleSize}
                         onChange={(_, value) => setLocalSampleSize(value as number)}
                         valueLabelDisplay="auto"
-                        aria-label="Sample size"
+                        aria-label={t('vis.sample.aria.sampleSize')}
                     />
                     <Typography variant="caption" color="text.secondary" sx={{ ml: 1 }}>{maxSliderSize}</Typography>
                     <Button sx={{ textTransform: 'none', ml: 2, fontSize: '12px' }} onClick={() => {
                         onSampleSizeChange(localSampleSize);
                         setAnchorEl(null);
                     }}>
-                        Resample
+                        {t('vis.sample.button.resample')}
                     </Button>
                 </Box>
             </Box>
@@ -293,39 +320,135 @@ const VegaChartRenderer: FC<{
     chartUnavailable: boolean;
 }> = React.memo(({ chart, conceptShelfItems, visTableRows, tableMetadata, chartWidth, chartHeight, scaleFactor, chartUnavailable }) => {
     
-    const elementId = `focused-chart-element-${chart.id}`;
-    
-    useEffect(() => {
-        
-        if (chart.chartType === "Auto" || chart.chartType === "Table" || chartUnavailable) {
-            return;
-        }
+    const containerRef = useRef<HTMLDivElement | null>(null);
+    const viewRef = useRef<any>(null);
+    const dataNameRef = useRef<string | null>(null);
 
-        const assembledChart = assembleVegaChart(
-            chart.chartType, 
-            chart.encodingMap, 
-            conceptShelfItems, 
-            visTableRows, 
-            tableMetadata, 
-            24, 
-            true, 
-            chartWidth, 
+    const assembledChart = useMemo(() => {
+        return assembleVegaChart(
+            chart.chartType,
+            chart.encodingMap,
+            conceptShelfItems,
+            visTableRows,
+            tableMetadata,
+            24,
+            true,
+            chartWidth,
             chartHeight,
             true
         );
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [chart.chartType, chart.encodingMap, conceptShelfItems, tableMetadata, chartWidth, chartHeight]);
+
+    useEffect(() => {
+        
+        if (chart.chartType === "Auto" || chart.chartType === "Table" || chartUnavailable) {
+            if (viewRef.current) {
+                viewRef.current.finalize();
+                viewRef.current = null;
+                dataNameRef.current = null;
+            }
+            return;
+        }
+
+        if (!containerRef.current) {
+            return;
+        }
+
+        let cancelled = false;
+
+        if (viewRef.current) {
+            viewRef.current.finalize();
+            viewRef.current = null;
+            dataNameRef.current = null;
+        }
 
         // Use "canvas" renderer for Vega charts instead of "svg".
         // Reason: Canvas provides better performance for large datasets and complex charts,
         // and avoids some SVG rendering issues in certain browsers. Note that this may affect
         // accessibility and text selection. If SVG features are needed, consider reverting.
-        embed('#' + elementId, { ...assembledChart }, { actions: true, renderer: "canvas" })
+        embed(containerRef.current, { ...assembledChart }, {
+            actions: true,
+            renderer: "canvas",
+            i18n: {
+                SVG_ACTION: t('vega.action.svg'),
+                PNG_ACTION: t('vega.action.png'),
+                SOURCE_ACTION: t('vega.action.source'),
+                COMPILED_ACTION: t('vega.action.compiled'),
+                EDITOR_ACTION: t('vega.action.editor'),
+            }
+        })
         .then(function (result) {
+            if (cancelled) {
+                result.view.finalize();
+                return;
+            }
+
+            viewRef.current = result.view;
+
+            try {
+                const state: any = result.view.getState({ data: true } as any);
+                const dataEntries = state && state.data ? Object.entries(state.data) : [];
+
+                if (state && state.data && state.data['source_0']) {
+                    dataNameRef.current = 'source_0';
+                } else {
+                    const targetLength = Array.isArray(visTableRows) ? visTableRows.length : 0;
+                    let bestName: string | null = null;
+                    let bestDiff = Number.POSITIVE_INFINITY;
+
+                    for (const [name, value] of dataEntries) {
+                        const dataset = Array.isArray(value) ? value : (value as any).values;
+                        const len = Array.isArray(dataset) ? dataset.length : 0;
+                        const diff = Math.abs(len - targetLength);
+                        if (diff < bestDiff) {
+                            bestDiff = diff;
+                            bestName = name;
+                        }
+                    }
+
+                    dataNameRef.current = bestName;
+                }
+            } catch {
+                dataNameRef.current = null;
+            }
+
             // any post-processing of the canvas can go here
         }).catch((error) => {
             //console.error('Chart rendering error:', error);
         });
 
-    }, [chart.id, chart.chartType, chart.encodingMap, conceptShelfItems, visTableRows, tableMetadata, chartWidth, chartHeight, scaleFactor, chartUnavailable]);
+        return () => {
+            cancelled = true;
+            if (viewRef.current) {
+                viewRef.current.finalize();
+                viewRef.current = null;
+                dataNameRef.current = null;
+            }
+        };
+
+    }, [chart.id, chart.chartType, chart.encodingMap, conceptShelfItems, tableMetadata, chartWidth, chartHeight, scaleFactor, chartUnavailable]);
+
+    useEffect(() => {
+        if (!viewRef.current) {
+            return;
+        }
+
+        if (chart.chartType === "Auto" || chart.chartType === "Table" || chartUnavailable) {
+            return;
+        }
+
+        const dataName = dataNameRef.current;
+        if (!dataName) {
+            return;
+        }
+
+        try {
+            const changes = vega.changeset().remove(() => true).insert(visTableRows);
+            viewRef.current.change(dataName, changes).runAsync();
+        } catch (err) {
+        }
+    }, [visTableRows, chart.chartType, chartUnavailable]);
 
     if (chart.chartType === "Auto") {
         return <Box sx={{ position: "relative", display: "flex", flexDirection: "column", margin: 'auto', color: 'darkgray' }}>
@@ -346,7 +469,7 @@ const VegaChartRenderer: FC<{
         </Box>
     }
 
-    return <Box id={elementId} sx={{mx: 2}}></Box>;
+    return <Box ref={containerRef} sx={{mx: 2}}></Box>;
 });
 
 
@@ -564,14 +687,45 @@ export const ChartEditorFC: FC<{}> = function ChartEditorFC({}) {
     }, [focusedChart.encodingMap]);
 
     // Calculate chart availability in the parent
-    const chartUnavailable = useMemo(() => {
-        if (focusedChart.chartType === "Auto" || focusedChart.chartType === "Table") {
-            return false;
+    const chartUnavailableInfo = useMemo(() => {
+        if (isDataStale) {
+            return { unavailable: false as const, reason: null as null | 'missingRaw' | 'noRows' | 'missingPrepared', fields: [] as string[] };
         }
-        
-        // Check if fields exist in table and table has rows
-        return !(dataFieldsAllAvailable && table.rows.length > 0);
-    }, [focusedChart.chartType, dataFieldsAllAvailable, table.rows.length]);
+
+        if (focusedChart.chartType === "Auto" || focusedChart.chartType === "Table") {
+            return { unavailable: false as const, reason: null as null | 'missingRaw' | 'noRows' | 'missingPrepared', fields: [] as string[] };
+        }
+
+        const missingRawFields = visFields.filter(f => !table.names.includes(f.name)).map(f => f.name);
+        if (missingRawFields.length > 0) {
+            return { unavailable: true as const, reason: 'missingRaw' as const, fields: missingRawFields };
+        }
+
+        const hasAnyRows = table.virtual ? activeVisTableTotalRowCount > 0 : table.rows.length > 0;
+        if (!hasAnyRows) {
+            return { unavailable: true as const, reason: 'noRows' as const, fields: [] as string[] };
+        }
+
+        const missingPreparedFields = getMissingPreparedFieldNames(focusedChart, conceptShelfItems, activeVisTableRows);
+        if (missingPreparedFields.length > 0) {
+            return { unavailable: true as const, reason: 'missingPrepared' as const, fields: missingPreparedFields };
+        }
+
+        return { unavailable: false as const, reason: null as null, fields: [] as string[] };
+    }, [
+        focusedChart.chartType,
+        focusedChart.encodingMap,
+        visFields,
+        table.names,
+        table.rows.length,
+        table.virtual,
+        activeVisTableRows,
+        activeVisTableTotalRowCount,
+        isDataStale,
+        conceptShelfItems,
+    ]);
+
+    const chartUnavailable = chartUnavailableInfo.unavailable;
 
     let resultTable = tables.find(t => t.id == trigger?.resultTableId);
 
@@ -743,7 +897,7 @@ export const ChartEditorFC: FC<{}> = function ChartEditorFC({}) {
                         }}
                     >
                         <InfoIcon sx={{ fontSize: '14px', mr: 0.5 }} />
-                        concepts
+                        {t('vis.concepts.button')}
                     </Button>
                 )}
             </ButtonGroup>
@@ -764,17 +918,25 @@ export const ChartEditorFC: FC<{}> = function ChartEditorFC({}) {
 
     let chartMessage = "";
     if (focusedChart.chartType == "Table") {
-        chartMessage = "Tell me what you want to visualize!";
+        chartMessage = t('vis.message.tablePrompt');
     } else if (focusedChart.chartType == "Auto") {
-        chartMessage = "Say something to get chart recommendations!";
+        chartMessage = t('vis.message.autoPrompt');
     } else if (encodingShelfEmpty) {
-        chartMessage = "Put data fields to chart builder or describe what you want!";
+        chartMessage = t('vis.message.encodingEmpty');
     } else if (chartUnavailable) {
-        chartMessage = "Formulate data to create the visualization!";
+        if (chartUnavailableInfo.reason === 'missingRaw' && chartUnavailableInfo.fields.length > 0) {
+            chartMessage = t('vis.message.chartUnavailable.missingFields').replace('{fields}', chartUnavailableInfo.fields.join(', '));
+        } else if (chartUnavailableInfo.reason === 'missingPrepared' && chartUnavailableInfo.fields.length > 0) {
+            chartMessage = t('vis.message.chartUnavailable.missingPreparedFields').replace('{fields}', chartUnavailableInfo.fields.join(', '));
+        } else if (chartUnavailableInfo.reason === 'noRows') {
+            chartMessage = t('vis.message.chartUnavailable.noRows');
+        } else {
+            chartMessage = t('vis.message.chartUnavailable');
+        }
     } else if (chartSynthesisInProgress.includes(focusedChart.id)) {
-        chartMessage = "Synthesis in progress...";
+        chartMessage = t('vis.message.synthesisInProgress');
     } else if (table.derive) {
-        chartMessage = "AI generated results can be inaccurate, inspect it!";
+        chartMessage = t('vis.message.aiResultWarning');
     }
 
     let chartActionItems = isDataStale ? [] : (
@@ -782,7 +944,7 @@ export const ChartEditorFC: FC<{}> = function ChartEditorFC({}) {
             {(table.virtual || table.rows.length > 5000) && !(chartUnavailable || encodingShelfEmpty) ? (
                 <Box sx={{ display: 'flex', flexDirection: "row", margin: "auto", justifyContent: 'center', alignItems: 'center'}}>
                     <Typography component="span" fontSize="small" color="text.secondary" sx={{textAlign:'center'}}>
-                        visualizing
+                        {t('vis.sample.visualizingPrefix')}
                     </Typography>
                     <SampleSizeEditor 
                         initialSize={activeVisTableRows.length}
@@ -792,7 +954,7 @@ export const ChartEditorFC: FC<{}> = function ChartEditorFC({}) {
                         }}
                     />
                     <Typography component="span" fontSize="small" color="text.secondary" sx={{textAlign:'center'}}>
-                        sample rows
+                        {t('vis.sample.rowsLabel')}
                     </Typography>
                     <Tooltip title={t('vis.sample.tooltip.resample')}>
                         <IconButton size="small" color="primary" onClick={() => {
@@ -895,13 +1057,13 @@ export const ChartEditorFC: FC<{}> = function ChartEditorFC({}) {
                             <IconButton onClick={() => {
                                 setCodeViewOpen(false);
                                 setExplanationMode('none');
-                            }}  color='primary' aria-label="delete">
+                            }}  color='primary' aria-label={t('common.close')}>
                                 <CloseIcon />
                             </IconButton>
                         </ButtonGroup>
                         {/* <Typography fontSize="small" sx={{color: 'gray'}}>{table.derive?.source} → {table.id}</Typography> */}
                         <CodeExplanationCard
-                            title="Data transformation code"
+                            title={t('vis.codeView.title')}
                             icon={<CodeIcon sx={{ fontSize: 16, color: 'primary.main' }} />}
                             transformationIndicatorText={transformationIndicatorText}
                         >
@@ -923,12 +1085,12 @@ export const ChartEditorFC: FC<{}> = function ChartEditorFC({}) {
                             <IconButton onClick={() => {
                                 setCodeExplViewOpen(false);
                                 setExplanationMode('none');
-                            }}  color='primary' aria-label="delete">
+                            }}  color='primary' aria-label={t('common.close')}>
                                 <CloseIcon />
                             </IconButton>
                         </ButtonGroup>
                         <CodeExplanationCard
-                            title="Data transformation explanation"
+                            title={t('vis.codeExplanation.title')}
                             icon={<TerminalIcon sx={{ fontSize: 16, color: 'primary.main' }} />}
                             transformationIndicatorText={transformationIndicatorText}
                         >
@@ -1039,7 +1201,7 @@ export const VisualizationViewFC: FC<VisPanelProps> = function VisualizationView
                         <Box sx={{opacity: synthesisRunning ? 0.5 : 1, width: 48, height: 48, display: 'flex', alignItems: 'center', justifyContent: 'center'}} >
                             {typeof t?.icon == 'string' ? <img height="48px" width="48px" src={t?.icon} alt="" role="presentation" /> : t.icon}
                         </Box>
-                        <Typography sx={{marginLeft: "2px", whiteSpace: "initial", fontSize: '10px', width: '64px'}} >{t?.chart}</Typography>
+                        <Typography sx={{marginLeft: "2px", whiteSpace: "initial", fontSize: '10px', width: '64px'}} >{getChartTypeLabel(t?.chart)}</Typography>
                     </Button>
                 }
             )}
@@ -1049,7 +1211,7 @@ export const VisualizationViewFC: FC<VisPanelProps> = function VisualizationView
                 {focusedTableId ? <ChartRecBox sx={{margin: 'auto'}} tableId={focusedTableId as string} placeHolderChartId={focusedChartId as string} /> : null}
                 <Divider sx={{my: 3}} textAlign='left'>
                     <Typography sx={{fontSize: 12, color: "text.secondary"}}>
-                        or, start with a chart type
+                        {t('vis.chartSelection.startWithChartType')}
                     </Typography>
                 </Divider>
                 {chartSelectionBox}

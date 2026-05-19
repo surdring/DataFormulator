@@ -197,7 +197,7 @@ class DataCleanAgentStream(object):
         ]
         
         ###### the part that calls open_ai
-        stream = self.client.get_completion(messages = messages, stream=True)
+        stream = self.client.get_completion(messages = messages, stream=True, max_tokens=2048)
 
         accumulated_content = ""
         

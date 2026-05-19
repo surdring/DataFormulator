@@ -1,12 +1,24 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react-swc';
 import path from 'path';
+import { visualizer } from 'rollup-plugin-visualizer';
 
 // Get port from environment variable with fallback to 5000
 const apiPort = process.env.API_PORT || 5000;
+const shouldAnalyze = process.env.ANALYZE === 'true';
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    ...(shouldAnalyze ? [
+      visualizer({
+        filename: 'bundle-report.html',
+        open: true,
+        gzipSize: true,
+        brotliSize: true,
+      })
+    ] : []),
+  ],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

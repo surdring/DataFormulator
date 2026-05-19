@@ -1,21 +1,30 @@
 import json
 import logging
 import re
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, TYPE_CHECKING
 import pandas as pd
 import duckdb
 
 from data_formulator.data_loader.external_data_loader import ExternalDataLoader, sanitize_table_name
 from data_formulator.security import validate_sql_query
 
-try:
-    from google.cloud import bigquery
-    from google.oauth2 import service_account
-    BIGQUERY_AVAILABLE = True
-except ImportError:
-    BIGQUERY_AVAILABLE = False
+if TYPE_CHECKING:
+    from google.cloud import bigquery  # type: ignore
+    from google.oauth2 import service_account  # type: ignore
 
 log = logging.getLogger(__name__)
+
+
+def _ensure_bigquery_dependencies():
+    try:
+        from google.cloud import bigquery as _bigquery  # type: ignore
+        from google.oauth2 import service_account as _service_account  # type: ignore
+    except ImportError as e:
+        raise ImportError(
+            "google-cloud-bigquery is required for BigQuery connections. "
+            "Install with: pip install google-cloud-bigquery google-auth"
+        ) from e
+    return _bigquery, _service_account
 
 class BigQueryDataLoader(ExternalDataLoader):
     """BigQuery data loader implementation"""
@@ -69,12 +78,8 @@ Supported Operations:
 """
 
     def __init__(self, params: Dict[str, Any], duck_db_conn: duckdb.DuckDBPyConnection):
-        if not BIGQUERY_AVAILABLE:
-            raise ImportError(
-                "google-cloud-bigquery is required for BigQuery connections. "
-                "Install with: pip install google-cloud-bigquery google-auth"
-            )
-        
+        bigquery, service_account = _ensure_bigquery_dependencies()
+
         self.params = params
         self.duck_db_conn = duck_db_conn
         self.project_id = params.get("project_id")

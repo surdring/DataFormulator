@@ -4,15 +4,25 @@ import duckdb
 import os
 
 from data_formulator.data_loader.external_data_loader import ExternalDataLoader, sanitize_table_name
-from typing import Dict, Any, List
+from typing import Dict, Any, List, TYPE_CHECKING
 from data_formulator.security import validate_sql_query
 
-try:
-    from azure.storage.blob import BlobServiceClient, ContainerClient
-    from azure.identity import DefaultAzureCredential, AzureCliCredential, ManagedIdentityCredential, EnvironmentCredential, ChainedTokenCredential
-    AZURE_BLOB_AVAILABLE = True
-except ImportError:
-    AZURE_BLOB_AVAILABLE = False
+if TYPE_CHECKING:
+    from azure.storage.blob import BlobServiceClient  # type: ignore
+    from azure.identity import DefaultAzureCredential  # type: ignore
+
+
+def _ensure_azure_blob_dependencies():
+    try:
+        from azure.storage.blob import BlobServiceClient as _BlobServiceClient  # type: ignore
+        from azure.identity import DefaultAzureCredential as _DefaultAzureCredential  # type: ignore
+    except ImportError as e:
+        raise ImportError(
+            "Azure storage libraries are required for Azure Blob connections. "
+            "Install with: pip install azure-storage-blob azure-identity"
+        ) from e
+    return _BlobServiceClient, _DefaultAzureCredential
+
 
 class AzureBlobDataLoader(ExternalDataLoader):
 
@@ -66,12 +76,8 @@ Supported File Formats:
 """
 
     def __init__(self, params: Dict[str, Any], duck_db_conn: duckdb.DuckDBPyConnection):
-        if not AZURE_BLOB_AVAILABLE:
-            raise ImportError(
-                "Azure storage libraries are required for Azure Blob connections. "
-                "Install with: pip install azure-storage-blob azure-identity"
-            )
-        
+        _BlobServiceClient, _DefaultAzureCredential = _ensure_azure_blob_dependencies()
+
         self.params = params
         self.duck_db_conn = duck_db_conn
         
@@ -132,7 +138,7 @@ Supported File Formats:
 
     def list_tables(self, table_filter: str = None) -> List[Dict[str, Any]]:
         # Use Azure SDK to list blobs in the container
-        from azure.storage.blob import BlobServiceClient
+        BlobServiceClient, DefaultAzureCredential = _ensure_azure_blob_dependencies()
         
         # Create blob service client based on authentication method
         if self.connection_string:
@@ -149,7 +155,6 @@ Supported File Formats:
             )
         else:
             # Use default credential chain
-            from azure.identity import DefaultAzureCredential
             credential = DefaultAzureCredential()
             blob_service_client = BlobServiceClient(
                 account_url=f"https://{self.account_name}.{self.endpoint}",
@@ -380,15 +385,15 @@ Supported File Formats:
         result, error_message = validate_sql_query(query)
         if not result:
             raise ValueError(error_message)
-        
-        return json.loads(self.duck_db_conn.execute(query).df().head(10).to_json(orient="records"))
+
+        sample_df = self.duck_db_conn.execute(query).df().head(10)
+        return json.loads(sample_df.to_json(orient="records"))
 
     def ingest_data_from_query(self, query: str, name_as: str):
-        # Execute the query and get results as a DataFrame
+        # Execute the query directly in DuckDB and create table without往返 pandas
         result, error_message = validate_sql_query(query)
         if not result:
             raise ValueError(error_message)
-        
-        df = self.duck_db_conn.execute(query).df()
-        # Use the base class's method to ingest the DataFrame
-        self.ingest_df_to_duckdb(df, sanitize_table_name(name_as))
+
+        sanitized_name = sanitize_table_name(name_as)
+        self.ingest_query_to_duckdb(query, sanitized_name)

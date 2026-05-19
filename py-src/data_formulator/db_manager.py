@@ -9,6 +9,7 @@ import os
 from contextlib import contextmanager
 from dotenv import load_dotenv
 import logging
+import threading
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,14 @@ class DuckDBManager:
         self._db_files: Dict[str, str] = {}
         self._local_db_dir: str = local_db_dir
         self._disabled: bool = disabled
+        # Thread-local storage for per-thread, per-session DuckDB connections
+        self._local = threading.local()
+
+    def _get_thread_connections(self) -> Dict[str, duckdb.DuckDBPyConnection]:
+        """Return the thread-local connection map (session_id -> connection)."""
+        if not hasattr(self._local, "connections"):
+            self._local.connections = {}
+        return self._local.connections
 
     def is_disabled(self) -> bool:
         """Check if the database manager is disabled"""
@@ -25,14 +34,49 @@ class DuckDBManager:
 
     @contextmanager
     def connection(self, session_id: str):
-        """Get a DuckDB connection as a context manager that will be closed when exiting the context"""
-        conn = None
-        try:
+        """Get a DuckDB connection as a context manager with thread-local caching.
+
+        When the database is enabled, connections are cached per-thread and per-session
+        using ``threading.local()`` so repeated calls in the same worker thread can
+        reuse the same DuckDB connection. On exceptions, the connection is closed and
+        removed from the cache to avoid reusing a broken connection.
+
+        When the database is disabled (in-memory mode), each context creates and
+        closes its own transient connection without caching.
+        """
+
+        # Disabled mode: do not cache, always create a transient in-memory connection
+        if self._disabled:
             conn = self.get_connection(session_id)
+            try:
+                yield conn
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    logger.exception("Error closing transient in-memory DuckDB connection")
+            return
+
+        # Normal mode: reuse per-thread, per-session connection
+        connections = self._get_thread_connections()
+        conn = connections.get(session_id)
+
+        if conn is None:
+            conn = self.get_connection(session_id)
+            connections[session_id] = conn
+
+        try:
             yield conn
-        finally:
-            if conn:
+        except Exception:
+            # On error, close and remove from cache so that future calls get a fresh connection
+            try:
                 conn.close()
+            except Exception:
+                logger.exception("Error closing DuckDB connection for session %s", session_id)
+            finally:
+                if connections.get(session_id) is conn:
+                    connections.pop(session_id, None)
+            raise
     
     def get_connection(self, session_id: str) -> duckdb.DuckDBPyConnection:
         """Internal method to get or create a DuckDB connection for a session"""
@@ -55,6 +99,23 @@ class DuckDBManager:
         conn = duckdb.connect(database=db_file)
 
         return conn
+
+    def close_session(self, session_id: str) -> None:
+        """Close and remove any cached connection for the given session in this thread.
+
+        This is primarily used when resetting or deleting a session database file to
+        ensure that subsequent operations will create a fresh connection.
+        """
+        connections = getattr(self._local, "connections", None)
+        if not connections:
+            return
+
+        conn = connections.pop(session_id, None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                logger.exception("Error closing DuckDB connection for session %s", session_id)
 
 env = load_dotenv()
 

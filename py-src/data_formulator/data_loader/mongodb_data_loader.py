@@ -4,14 +4,30 @@ import random as rand
 
 import pandas as pd
 import duckdb
-import pymongo
-from bson import ObjectId
 from datetime import datetime
 
 from data_formulator.data_loader.external_data_loader import ExternalDataLoader, sanitize_table_name
 
 from data_formulator.security import validate_sql_query
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from bson import ObjectId  # type: ignore
+    import pymongo  # type: ignore
+
+
+def _ensure_pymongo():
+    global pymongo, ObjectId  # type: ignore[name-defined]
+    try:
+        import pymongo  # type: ignore
+        from bson import ObjectId as _ObjectId  # type: ignore
+    except ImportError as e:
+        raise ImportError(
+            "pymongo is required for MongoDB connections. "
+            "Install with: pip install pymongo"
+        ) from e
+    ObjectId = _ObjectId
+    return pymongo
 
 
 class MongoDBDataLoader(ExternalDataLoader):
@@ -61,6 +77,8 @@ MongoDB Connection Instructions:
         self.duck_db_conn = duck_db_conn
         
         try:
+            pymongo = _ensure_pymongo()
+
             # Create MongoDB client
             host = self.params.get("host", "localhost")
             port = int(self.params.get("port", 27017))
@@ -296,22 +314,29 @@ MongoDB Connection Instructions:
         if not result:
             raise ValueError(error_message)
         
-        name_as = sanitize_table_name(name_as)
+        sanitized_name = sanitize_table_name(name_as)
 
+        # 记录当前 DuckDB 中已有的表，以便在预加载 Mongo 集合后还能恢复现场
         self._existed_collections_in_duckdb()
         self._difference_collections()
         self._preload_all_collections(self.collection.name if self.collection else "")
-        
-        query_result_df = self.duck_db_conn.execute(query).df()
 
-        self._drop_all_loaded_tables()
+        try:
+            # 在预加载好的 Mongo 集合表基础上，直接通过 DuckDB SQL 创建结果表，避免大结果集往返 pandas
+            self.ingest_query_to_duckdb(query, sanitized_name)
+        finally:
+            # 清理预加载的 Mongo 集合表
+            self._drop_all_loaded_tables()
 
-        for collection_name, existing_df in self.existed_collections.items():
-            self._load_dataframe_to_duckdb(existing_df, collection_name)
-        
-        self._load_dataframe_to_duckdb(query_result_df, name_as)
+            # 恢复原有 DuckDB 表
+            for collection_name, existing_df in self.existed_collections.items():
+                self._load_dataframe_to_duckdb(existing_df, collection_name)
 
-        return query_result_df
+        # 为保持返回类型兼容，仅从新建的 DuckDB 表中取一个小样本返回 DataFrame
+        sample_df = self.duck_db_conn.execute(
+            f"SELECT * FROM {sanitized_name} LIMIT 10"
+        ).df()
+        return sample_df
     
     @staticmethod
     def _quote_identifier(name: str) -> str:

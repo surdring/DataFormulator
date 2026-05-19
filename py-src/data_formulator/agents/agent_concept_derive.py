@@ -189,7 +189,7 @@ class ConceptDeriveAgent(object):
                     {"role":"user","content": user_query}]
         
         ###### the part that calls open_ai
-        response = self.client.get_completion(messages = messages)
+        response = self.client.get_completion(messages = messages, max_tokens=1024)
 
         #log = {'messages': messages, 'response': response.model_dump(mode='json')}
 

@@ -32,13 +32,27 @@ interface CustomReactTableProps {
     maxHeight?: number;
 }
 
+// 为了保护前端性能，限制单个表格组件一次性持有并渲染的最大行数。
+// 绝大多数视图只会传入采样后的少量行数，因此这里更多是兜底防线。
+const MAX_SAFE_ROWS = 10000;
+
 export const CustomReactTable: React.FC<CustomReactTableProps> = ({ 
     rows, columnDefs, rowsPerPageNum, compact, maxCellWidth, isIncompleteTable, maxHeight = 340 }) => {
 
     let theme = useTheme();
 
+    // 若传入行数过大，仅保留前 MAX_SAFE_ROWS 行进行展示，避免前端长时间卡顿
+    const isTruncated = rows.length > MAX_SAFE_ROWS;
+    const safeRows = React.useMemo(() => {
+        return isTruncated ? rows.slice(0, MAX_SAFE_ROWS) : rows;
+    }, [rows, isTruncated]);
+
     const [page, setPage] = React.useState(0);
-    const [rowsPerPage, setRowsPerPage] = React.useState(rowsPerPageNum == -1 ? (rows.length > 500 ? 100 : rows.length) : rowsPerPageNum);
+    const [rowsPerPage, setRowsPerPage] = React.useState(
+        rowsPerPageNum == -1
+            ? (safeRows.length > 500 ? 100 : safeRows.length)
+            : rowsPerPageNum
+    );
 
     const handleChangePage = (event: unknown, newPage: number) => {
         setPage(newPage);
@@ -58,6 +72,14 @@ export const CustomReactTable: React.FC<CustomReactTableProps> = ({
                     overflow: "clip", textOverflow: "ellipsis", whiteSpace: "nowrap"
                 }
             }}>
+            {isTruncated && (
+                <Typography
+                    variant="caption"
+                    sx={{ mb: 0.5, color: 'text.secondary', display: 'block' }}
+                >
+                    Showing first {MAX_SAFE_ROWS.toLocaleString()} rows only to protect frontend performance.
+                </Typography>
+            )}
             <TableContainer sx={{ maxHeight: maxHeight }}>
                 <Table stickyHeader aria-label="sticky table">
                     <TableHead>
@@ -88,7 +110,7 @@ export const CustomReactTable: React.FC<CustomReactTableProps> = ({
                         </TableRow>
                     </TableHead>
                     <TableBody>
-                        {rows.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage)
+                        {safeRows.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage)
                             .map((row, i) => {
                                 return (
                                     <TableRow hover tabIndex={-1} key={i} sx={{ background: i % 2 == 0 ? '#F0F0F0' : "none" }}>
@@ -125,7 +147,7 @@ export const CustomReactTable: React.FC<CustomReactTableProps> = ({
                 </Table>
             </TableContainer>
             
-            {rowsPerPage < rows.length ? <TablePagination
+            {rowsPerPage < safeRows.length ? <TablePagination
                 sx={{
                     "color": "gray",
                     "& .MuiInputBase-root": { fontSize: 10 },
@@ -146,7 +168,7 @@ export const CustomReactTable: React.FC<CustomReactTableProps> = ({
                 }}
                 rowsPerPageOptions={[10]}
                 component="div"
-                count={rows.length}
+                count={safeRows.length}
                 rowsPerPage={rowsPerPage}
                 page={page}
                 onPageChange={handleChangePage}

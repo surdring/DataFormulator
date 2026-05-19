@@ -115,20 +115,24 @@ export function createDictTable(
     virtual: {tableId: string, rowCount: number} | undefined = undefined,
     anchored: boolean = false,
     createdBy: 'user' | 'agent' = 'user', // by default, all tables are created by the user
-    attachedMetadata: string = ''
+    attachedMetadata: string = '',
+    explicitNames?: string[]
 ) : DictTable {
     
-    let names = Object.keys(rows[0])
+    const safeRows = Array.isArray(rows) ? rows : [];
+    let names = (safeRows.length > 0 && safeRows[0] != null)
+        ? Object.keys(safeRows[0])
+        : (Array.isArray(explicitNames) ? explicitNames : []);
 
     return {
         id,
         displayId: `${id}`,
         names, 
-        rows,
+        rows: safeRows,
         metadata: names.reduce((acc, name) => ({
             ...acc,
             [name]: {
-                type: inferTypeFromValueArray(rows.map(r => r[name])),
+                type: inferTypeFromValueArray(safeRows.map(r => r?.[name])),
                 semanticType: "",
                 levels: []
             }

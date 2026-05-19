@@ -3,7 +3,7 @@
 
 import json
 
-from data_formulator.agents.agent_utils import extract_json_objects, generate_data_summary, extract_code_from_gpt_response
+from data_formulator.agents.agent_utils import extract_json_objects, generate_data_summary, extract_code_from_gpt_response, df_to_records_safe
 import data_formulator.py_sandbox as py_sandbox
 import pandas as pd
 
@@ -100,6 +100,7 @@ note:
 - if the user provided one table, then it should be `def transform_data(df1)`, if the user provided multiple tables, then it should be `def transform_data(df1, df2, ...)` and you should consider the join between tables to derive the output.
 - **VERY IMPORTANT** the number of arguments in the function must match the number of tables provided, and the order of arguments must match the order of tables provided.
 - try to use intuitive table names to refer to the input dataframes, for example, if the user provided two tables city and weather, you can use `transform_data(df_city, df_weather)` to refer to the two dataframes, as long as the number and order of the arguments match the number and order of the tables provided.
+- pandas compatibility: avoid using tuple-based named aggregation in `groupby().agg()` via kwargs (e.g., `.agg(new=(col, 'mean'))`), which may fail in some environments. Prefer `groupby(keys)[col].agg(['mean','std']).reset_index()` and then rename columns, or `groupby(keys).agg({col: ['mean','std']})` and flatten column names.
 - datetime objects handling:
     - if the output field is year, convert it to number, if it is year-month / year-month-day, convert it to string object (e.g., "2020-01" / "2020-01-01").
     - if the output is time only: convert hour to number if it's just the hour (e.g., 10), but convert hour:min or h:m:s to string object (e.g., "10:30", "10:30:45")
@@ -268,14 +269,25 @@ class PythonDataTransformationAgent(object):
                 code_str = code_blocks[-1]
 
                 try:
-                    result = py_sandbox.run_transform_in_sandbox2020(code_str, [pd.DataFrame.from_records(t['rows']) for t in input_tables], self.exec_python_in_subprocess)
+                    dfs = []
+                    for t in input_tables:
+                        rows = t.get('rows') or []
+                        cols = t.get('columns')
+                        if cols is None:
+                            cols = t.get('names')
+                        if isinstance(cols, list) and cols and (not isinstance(rows, list) or len(rows) == 0):
+                            dfs.append(pd.DataFrame(columns=cols))
+                        else:
+                            dfs.append(pd.DataFrame.from_records(rows))
+                    result = py_sandbox.run_transform_in_sandbox2020(code_str, dfs, self.exec_python_in_subprocess)
                     result['code'] = code_str
 
                     if result['status'] == 'ok':
                         # parse the content
                         result_df = result['content']
                         result['content'] = {
-                            'rows': json.loads(result_df.to_json(orient='records')),
+                            'rows': df_to_records_safe(result_df),
+                            'columns': list(getattr(result_df, 'columns', [])),
                         }
                     else:
                         logger.info(result['content'])
@@ -322,11 +334,15 @@ class PythonDataTransformationAgent(object):
         # Filter out system messages from prev_messages
         filtered_prev_messages = [msg for msg in prev_messages if msg.get("role") != "system"]
 
+        max_history_messages = 10
+        if len(filtered_prev_messages) > max_history_messages:
+            filtered_prev_messages = filtered_prev_messages[-max_history_messages:]
+
         messages = [{"role":"system", "content": self.system_prompt},
                     *filtered_prev_messages,
                     {"role":"user", "content": user_query}]
         
-        response = self.client.get_completion(messages = messages)
+        response = self.client.get_completion(messages = messages, max_tokens=8192)
 
         return self.process_gpt_response(input_tables, messages, response)
         
@@ -352,13 +368,15 @@ class PythonDataTransformationAgent(object):
 
         updated_dialog = [{"role":"system", "content": self.system_prompt}, *dialog[1:]]
 
+        data_summary = generate_data_summary(input_tables, include_data_samples=True)
+
         # get the current table name
         sample_data_str = pd.DataFrame(latest_data_sample).head(10).to_string() + '\n......'
 
         messages = [*updated_dialog, 
                     {"role":"user", 
-                    "content": f"This is the result from the latest python code:\n\n{sample_data_str}\n\nUpdate the code above based on the following instruction:\n\n{json.dumps(goal, indent=4)}"}]
+                    "content": f"[CONTEXT]\n\n{data_summary}\n\nThis is the result from the latest python code:\n\n{sample_data_str}\n\nUpdate the code above based on the following instruction:\n\n{json.dumps(goal, indent=4)}"}]
 
-        response = self.client.get_completion(messages = messages)
+        response = self.client.get_completion(messages = messages, max_tokens=2048)
 
         return self.process_gpt_response(input_tables, messages, response)

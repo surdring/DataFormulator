@@ -896,7 +896,7 @@ let SingleThreadGroupView: FC<{
                 "&::before, &::after": { borderColor: alpha(theme.palette.custom.main, 0.2), borderWidth: '2px', width: 60 },
             }}>
                 <Typography sx={{ fontSize: "10px",  color: 'text.secondary', textTransform: 'none' }}>
-                    {`thread - ${threadIdx + 1}`}
+                    {t('dataThread.threadLabel').replace('{index}', String(threadIdx + 1))}
                 </Typography>
             </Divider>
         </Box>
@@ -1320,7 +1320,7 @@ export const DataThread: FC<{sx?: SxProps}> = function ({ sx }) {
             const label = startNum === endNum ? `${startNum}` : `${startNum}-${endNum}`;
             
             return (
-                <Tooltip key={`thread-nav-group-${groupIdx}`} title={`Jump to thread${startNum === endNum ? '' : 's'} ${label}`}>
+                <Tooltip key={`thread-nav-group-${groupIdx}`} title={t('dataThread.tooltip.jumpToThreadRange').replace('{label}', label)}>
                     <IconButton
                         size="small"
                         color="primary"
@@ -1362,7 +1362,7 @@ export const DataThread: FC<{sx?: SxProps}> = function ({ sx }) {
 
     let jumpButtonDrawerClosed = <ButtonGroup size="small" color="primary" sx={{ gap: 0 }}>
         {Object.keys(leafTableGroups).map((groupId, idx) => (
-            <Tooltip key={`thread-nav-${idx}`} title={`Jump to thread ${idx + 1}`}>
+            <Tooltip key={`thread-nav-${idx}`} title={t('dataThread.tooltip.jumpToThread').replace('{index}', String(idx + 1))}>
                 <IconButton 
                     size="small" 
                     color="primary"
@@ -1388,13 +1388,13 @@ export const DataThread: FC<{sx?: SxProps}> = function ({ sx }) {
             }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                     <Typography className="view-title" component="h2" sx={{ marginTop: "6px" }}>
-                        Data Threads
+                        {t('dataThread.title')}
                     </Typography>
                     {jumpButtons}
                 </Box>
                 
                 <Box sx={{ display: 'flex', alignItems: 'center' }}>   
-                    <Tooltip title={"collapse"}>
+                    <Tooltip title={t('dataThread.tooltip.collapse')}>
                         <span>
                             <IconButton size={'small'} color="primary" 
                             disabled={drawerOpen === false} onClick={() => { setThreadDrawerOpen(false); }}>
@@ -1402,7 +1402,7 @@ export const DataThread: FC<{sx?: SxProps}> = function ({ sx }) {
                             </IconButton>
                         </span>
                     </Tooltip>
-                    <Tooltip title={"expand"}>
+                    <Tooltip title={t('dataThread.tooltip.expand')}>
                         <span>
                             <IconButton size={'small'} color="primary" 
                                 disabled={leafTables.length <= 1} onClick={() => { 

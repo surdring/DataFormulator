@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-import React, { FC, useEffect, useState } from 'react';
+import React, { FC, useEffect, useState, Suspense, lazy } from 'react';
 import '../scss/App.scss';
 
 import { useDispatch, useSelector } from "react-redux";
@@ -48,7 +48,6 @@ import { alpha, createTheme, styled, ThemeProvider } from '@mui/material/styles'
 import PowerSettingsNewIcon from '@mui/icons-material/PowerSettingsNew';
 import ClearIcon from '@mui/icons-material/Clear';
 
-import { DataFormulatorFC } from '../views/DataFormulator';
 
 import GridViewIcon from '@mui/icons-material/GridView';
 import ViewSidebarIcon from '@mui/icons-material/ViewSidebar';
@@ -57,24 +56,17 @@ import {
     createBrowserRouter,
     RouterProvider,
 } from "react-router-dom";
-import { About } from '../views/About';
 import { MessageSnackbar } from '../views/MessageSnackbar';
 import { DictTable } from '../components/ComponentType';
 import { AppDispatch } from './store';
 import dfLogo from '../assets/df-logo.png';
 import { ModelSelectionButton } from '../views/ModelSelectionDialog';
-import { TableCopyDialogV2 } from '../views/TableSelectionView';
-import { TableUploadDialog } from '../views/TableSelectionView';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import ContentPasteIcon from '@mui/icons-material/ContentPaste';
 import UploadFileIcon from '@mui/icons-material/UploadFile';
 import DownloadIcon from '@mui/icons-material/Download';
-import { DBTableSelectionDialog, handleDBDownload } from '../views/DBTableManager';
 import CloudQueueIcon from '@mui/icons-material/CloudQueue';
-import { getUrls } from './utils';
-import { DataLoadingChatDialog } from '../views/DataLoadingChat';
 import ChatIcon from '@mui/icons-material/Chat';
-import { AgentRulesDialog } from '../views/AgentRulesDialog';
 import ArticleIcon from '@mui/icons-material/Article';
 import EditIcon from '@mui/icons-material/Edit';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
@@ -83,7 +75,35 @@ import UploadIcon from '@mui/icons-material/Upload';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import YouTubeIcon from '@mui/icons-material/YouTube';
 import PublicIcon from '@mui/icons-material/Public';
+import { getUrls } from './utils';
+
+import { AgentRulesDialog } from '../views/AgentRulesDialog';
 import { t } from '../i18n';
+import { handleDBDownload } from '../views/DBTableManager';
+
+const DataFormulatorFC = lazy(() =>
+    import('../views/DataFormulator').then(m => ({ default: m.DataFormulatorFC }))
+);
+
+const About = lazy(() =>
+    import('../views/About').then(m => ({ default: m.About }))
+);
+
+const DBTableSelectionDialog = lazy(() =>
+    import('../views/DBTableManager').then(m => ({ default: m.DBTableSelectionDialog }))
+);
+
+const TableCopyDialogV2 = lazy(() =>
+    import('../views/TableSelectionView').then(m => ({ default: m.TableCopyDialogV2 }))
+);
+
+const TableUploadDialog = lazy(() =>
+    import('../views/TableSelectionView').then(m => ({ default: m.TableUploadDialog }))
+);
+
+const DataLoadingChatDialog = lazy(() =>
+    import('../views/DataLoadingChat').then(m => ({ default: m.DataLoadingChatDialog }))
+);
 
 // Discord Icon Component
 const DiscordIcon: FC<{ sx?: any }> = ({ sx }) => (
@@ -165,28 +185,7 @@ export const ImportStateButton: React.FC<{}> = ({ }) => {
 export const ExportStateButton: React.FC<{}> = ({ }) => {
     const sessionId = useSelector((state: DataFormulatorState) => state.sessionId);
     const tables = useSelector((state: DataFormulatorState) => state.tables);
-    const fullStateJson = useSelector((state: DataFormulatorState) => {
-        // Fields to exclude from serialization
-        const excludedFields = new Set([
-            'models',
-            'selectedModelId',
-            'testedModels',
-            'dataLoaderConnectParams',
-            'sessionId',
-            'agentRules',
-            'serverConfig',
-        ]);
-        
-        // Build new object with only allowed fields
-        const stateToSerialize: any = {};
-        for (const [key, value] of Object.entries(state)) {
-            if (!excludedFields.has(key)) {
-                stateToSerialize[key] = value;
-            }
-        }
-        
-        return JSON.stringify(stateToSerialize);
-    });
+    const fullState = useSelector((state: DataFormulatorState) => state);
 
     return <Tooltip title={t('session.saveLocally.tooltip')}>
         <Button 
@@ -200,6 +199,26 @@ export const ExportStateButton: React.FC<{}> = ({ }) => {
                     a.download = fileName;
                     a.click();
                 }
+                // Fields to exclude from serialization
+                const excludedFields = new Set([
+                    'models',
+                    'selectedModelId',
+                    'testedModels',
+                    'dataLoaderConnectParams',
+                    'sessionId',
+                    'agentRules',
+                    'serverConfig',
+                ]);
+
+                // Build new object with only allowed fields
+                const stateToSerialize: any = {};
+                for (const [key, value] of Object.entries(fullState)) {
+                    if (!excludedFields.has(key)) {
+                        stateToSerialize[key] = value;
+                    }
+                }
+
+                const fullStateJson = JSON.stringify(stateToSerialize);
                 let firstTableName = tables.length > 0 ? tables[0].id: '';
                 download(fullStateJson, `df_state_${firstTableName}_${sessionId?.slice(0, 4)}.json`, 'text/plain');
             }}
@@ -571,7 +590,7 @@ const ConfigDialog: React.FC = () => {
                 </DialogContent>
                 <DialogActions sx={{'.MuiButton-root': {textTransform: 'none'}}}>
                     <Button sx={{marginRight: 'auto'}} onClick={() => {
-                        setFormulateTimeoutSeconds(30);
+                        setFormulateTimeoutSeconds(120);
                         setMaxRepairAttempts(1);
                         setDefaultChartWidth(300);
                         setDefaultChartHeight(300);
@@ -735,7 +754,7 @@ export const AppFC: FC<AppFCProps> = function AppFC(appProps) {
                             },
                         }}
                     >
-                        About
+                        {t('nav.about')}
                     </Button>
                     <Button 
                         component="a" 
@@ -758,7 +777,7 @@ export const AppFC: FC<AppFCProps> = function AppFC(appProps) {
                             },
                         }}
                     >
-                        App
+                        {t('nav.app')}
                     </Button>
                 </Box>
                 {!isAboutPage && (
@@ -788,7 +807,7 @@ export const AppFC: FC<AppFCProps> = function AppFC(appProps) {
                         >
                             <ToggleButton value="editor">
                                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                                    <Box component="span">Explore</Box>
+                                    <Box component="span">{t('viewMode.explore')}</Box>
                                 </Box>
                             </ToggleButton>
                             <ToggleButton value="report">

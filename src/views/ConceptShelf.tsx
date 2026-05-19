@@ -49,7 +49,7 @@ export interface ConceptShelfProps {
     
 }
 
-export const ConceptGroup: FC<{groupName: string, fields: FieldItem[]}> = function ConceptGroup({groupName, fields}) {
+const ConceptGroupComponent: FC<{groupName: string, fields: FieldItem[]}> = function ConceptGroupComponent({groupName, fields}) {
 
     const [expanded, setExpanded] = useState(true);
     const dispatch = useDispatch();
@@ -168,6 +168,24 @@ export const ConceptGroup: FC<{groupName: string, fields: FieldItem[]}> = functi
         )}
     </Box>;
 }
+
+export const ConceptGroup = React.memo(ConceptGroupComponent, (prevProps, nextProps) => {
+    if (prevProps.groupName !== nextProps.groupName) {
+        return false;
+    }
+
+    if (prevProps.fields.length !== nextProps.fields.length) {
+        return false;
+    }
+
+    for (let i = 0; i < prevProps.fields.length; i++) {
+        if (prevProps.fields[i].id !== nextProps.fields[i].id) {
+            return false;
+        }
+    }
+
+    return true;
+});
 
 
 export const ConceptShelf: FC<ConceptShelfProps> = function ConceptShelf() {

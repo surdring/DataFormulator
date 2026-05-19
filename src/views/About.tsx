@@ -26,37 +26,37 @@ interface Feature {
 
 const features: Feature[] = [
     {
-        title: "Load (Almost) Any Data",
-        description: "Load structured data, connect to databases. Ask AI agents to extract and clean (small) ad-hoc data from screenshots, text blocks.",
+        title: t('about.feature.loadAny.title'),
+        description: t('about.feature.loadAny.desc'),
         media: "/feature-extract-data.mp4",
         mediaType: "video"
     },
     {
-        title: "Agent Mode",
-        description: "Vibe with your data. Hands-off and let agents automatically explore and visualize data from high-level goals.",
+        title: t('about.feature.agentMode.title'),
+        description: t('about.feature.agentMode.desc'),
         media: "/feature-agent-mode.mp4",
         mediaType: "video"
     },
     {
-        title: "Interactive Control",
-        description: "Use UI interactions and natural language to precisely describe chart designs. Ask AI agents for recommendations. Use Data Threads to backtrack, explore new branches, or follow up.",
+        title: t('about.feature.interactive.title'),
+        description: t('about.feature.interactive.desc'),
         media: "/feature-interactive-control.mp4",
         mediaType: "video"
     },
     {
-        title: "Verify & Share Insights",
-        description: "Interact with charts, inspect data, formulas, and code. Create reports to share insights grounded in your exploration.",
+        title: t('about.feature.verifyShare.title'),
+        description: t('about.feature.verifyShare.desc'),
         media: "/feature-generate-report.mp4",
         mediaType: "video"
     }
 ];
 
 const screenshots: {url: string, description: string}[] = [
-    {url: "/data-formulator-screenshot-v0.5.webp", description: "Explore consumer price trends from 2005 to 2025"},
-    {url: "/screenshot-movies-report.webp", description: "Report: Top directors by their revenue"},
-    {url: "/screenshot-renewable-energy.webp", description: "Renewable energy percentage by country"},
-    {url: '/screenshot-unemployment.webp', description: 'Report: Unemployment rate affected by 2008 financial crisis'},
-    {url: '/screenshot-claude-performance.webp', description: 'Compare Claude models\' performance on different tasks'},
+    {url: "/data-formulator-screenshot-v0.5.webp", description: t('about.screenshot.prices')},
+    {url: "/screenshot-movies-report.webp", description: t('about.screenshot.movies')},
+    {url: "/screenshot-renewable-energy.webp", description: t('about.screenshot.renewable')},
+    {url: '/screenshot-unemployment.webp', description: t('about.screenshot.unemployment')},
+    {url: '/screenshot-claude-performance.webp', description: t('about.screenshot.claude')},
 ];
 
 export const About: FC<{}> = function About({ }) {
@@ -176,7 +176,7 @@ export const About: FC<{}> = function About({ }) {
                 href="/app"
             >{t('about.hero.button.tryOnlineDemo')}</Button>
             <Typography variant="caption" sx={{ mt: 1.5, color: 'text.secondary', fontStyle: 'italic' }}>
-                Psst — install locally for the full experience ✨. The online demo has limited features (at the moment).
+                {t('about.hero.demoTip')}
             </Typography>
         </Box>
     );
@@ -203,7 +203,7 @@ export const About: FC<{}> = function About({ }) {
                 <Typography sx={{ 
                     fontSize: 24, color: theme.palette.text.secondary, 
                     textAlign: 'center', mb: 4}}>
-                    Explore data with visualizations, powered by AI agents. 
+                    {t('about.hero.description')}
                 </Typography>
                 
                 {actionButtons}
@@ -456,19 +456,19 @@ export const About: FC<{}> = function About({ }) {
                 <Box sx={{ mt: 6, mx: 2 }}>
                     <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
                         <Typography variant="caption">
-                            How does Data Formulator handle your data?
+                            {t('about.dataHandling.title')}
                         </Typography>
                         <Typography 
                             variant="caption" 
                             sx={{ mt: 1, textAlign: 'left' }}
                         >
-                            <li><strong>Data Storage:</strong> Uploaded data (csv, xlsx, json, clipboard, messy data etc.) is stored in browser's local storage only</li>
-                            <li><strong>Data Processing:</strong> Local installation runs Python on your machine; online demo sends the data to server for data transformations (but not stored)</li>
-                            <li><strong>Database:</strong> Only available for locally installed Data Formulator (a DuckDB database file is created in temp directory to store data); not available in online demo</li>
-                            <li><strong>LLM Endpoints:</strong> Small data samples are sent to LLM endpoints along with the prompt. Use your trusted model provider if working with private data.</li>
+                            <li>{t('about.dataHandling.storage')}</li>
+                            <li>{t('about.dataHandling.processing')}</li>
+                            <li>{t('about.dataHandling.database')}</li>
+                            <li>{t('about.dataHandling.llm')}</li>
                         </Typography>
                         <Typography variant="caption" sx={{ mt: 4, color: 'text.secondary' }}>
-                            Research Prototype from Microsoft Research
+                            {t('about.dataHandling.footer')}
                         </Typography>
                     </Box>
                 </Box>

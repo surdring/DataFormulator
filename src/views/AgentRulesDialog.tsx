@@ -34,29 +34,9 @@ export const AgentRulesDialog: React.FC = () => {
     const [explorationRules, setExplorationRules] = useState(agentRules.exploration);
 
     // Placeholder content
-    const codingPlaceholder = `Example Rules:
+    const codingPlaceholder = t('agentRules.coding.placeholder');
 
-## Computation 
-- ROI (return on investment) should be computed as (revenue - cost) / cost.
-- When compute moving average for date field, the window size should be 7.
-- When performing forecasting, by default use linear models.
-
-## Coding
-- When a string column contains placeholder '-' for missing values, convert them to ''.
-- Date should all be formated as 'YYYY-MM-DD'.
-`;
-
-    const explorationPlaceholder = `Example Rules:
-
-## Simpicity
-- Keep the questions simple and concise, do not overcomplicate the exploration.
-    
-## Question Generation
-- When you see outliers in the data, generate a question to investigate the outliers.
-
-## Domain Knowledge
-- When exploring large product dataset, include questions about top 20 based on different criteria.
-`;
+    const explorationPlaceholder = t('agentRules.exploration.placeholder');
 
     // Update local state when dialog opens
     useEffect(() => {
@@ -121,7 +101,7 @@ export const AgentRulesDialog: React.FC = () => {
                     onClick={() => setOpen(true)}
                     startIcon={<RuleIcon />}
                 >
-                    Agent Rules
+                    {t('agentRules.button')}
                 </Button>
             </Badge>
             <Dialog
@@ -133,7 +113,7 @@ export const AgentRulesDialog: React.FC = () => {
                 <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Typography variant="h6">{t('agentRules.title')}</Typography>
                     <IconButton
-                        aria-label="close"
+                        aria-label={t('common.close')}
                         onClick={handleClose}
                         sx={{ color: (theme) => theme.palette.grey[500] }}
                     >
@@ -144,9 +124,9 @@ export const AgentRulesDialog: React.FC = () => {
                     {/* Coding Agent Rules Section */}
                     <Box sx={{ mb: 3 }}>
                         <Typography variant="body2" sx={{ mb: 1, fontWeight: 600, color: 'primary.main' }}>
-                            Coding Rules
+                            {t('agentRules.coding.title')}
                             <Typography variant="body2" component="span" color="text.secondary" sx={{ ml: 1, fontSize: 12 }}>
-                                (Rules that guide AI agents when generating code to transform data and recommend visualizations.)
+                                {t('agentRules.coding.subtitle')}
                             </Typography>
                         </Typography>
                         
@@ -193,9 +173,9 @@ export const AgentRulesDialog: React.FC = () => {
                     {/* Exploration Agent Rules Section */}
                     <Box>
                         <Typography variant="body2" sx={{ mb: 1, fontWeight: 600, color: 'secondary.main' }}>
-                            Exploration Rules
+                            {t('agentRules.exploration.title')}
                             <Typography variant="body2" component="span" color="text.secondary" sx={{ ml: 1, fontSize: 12 }}>
-                                (Rules that guide AI agents when exploring datasets, generating questions, and discovering insights)
+                                {t('agentRules.exploration.subtitle')}
                             </Typography>
                         </Typography>
                         <Box
@@ -241,7 +221,7 @@ export const AgentRulesDialog: React.FC = () => {
                                 onClick={handleSaveCoding}
                                 sx={{ textTransform: 'none' }}
                             >
-                                Save Coding Rules
+                                {t('agentRules.saveCoding')}
                             </Button>
                             <Button
                                 variant="text"
@@ -250,7 +230,7 @@ export const AgentRulesDialog: React.FC = () => {
                                 color="secondary"
                                 sx={{ textTransform: 'none' }}
                             >
-                                Save Exploration Rules
+                                {t('agentRules.saveExploration')}
                             </Button>
                         </Box>
                     </Box>

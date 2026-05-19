@@ -3,21 +3,94 @@ import openai
 import httpx
 from azure.identity import DefaultAzureCredential, get_bearer_token_provider
 from typing import Dict, Optional, Union
+import time
+
+
+_TRANSIENT_ERROR_SUBSTRINGS = (
+    "incomplete envelope",
+    "unexpected eof",
+    "remote protocol error",
+    "protocol error",
+    "connection reset",
+    "connection aborted",
+    "server disconnected",
+    "timed out",
+    "timeout",
+)
+
+
+def _should_retry_exception(e: Exception) -> bool:
+    if isinstance(e, (httpx.TimeoutException, httpx.TransportError)):
+        return True
+    msg = (str(e) or "").lower()
+    return any(s in msg for s in _TRANSIENT_ERROR_SUBSTRINGS)
 
 _FALLBACK_HTTPX_CLIENT = httpx.Client(timeout=120, trust_env=False)
-_OPENAI_CLIENT_CACHE: Dict[tuple[str, str], openai.OpenAI] = {}
+
+_MAX_OPENAI_CLIENTS = 16
+_OPENAI_CLIENT_TTL_SECONDS = 900
+_OPENAI_CLIENT_CACHE: Dict[tuple[str, str], Dict[str, object]] = {}
+
+
+def _cleanup_openai_cache(now: float) -> None:
+    expired_keys = []
+    for key, entry in list(_OPENAI_CLIENT_CACHE.items()):
+        created_at = entry.get("created_at", 0.0)
+        if now - float(created_at) > _OPENAI_CLIENT_TTL_SECONDS:
+            expired_keys.append(key)
+
+    for key in expired_keys:
+        entry = _OPENAI_CLIENT_CACHE.pop(key, None)
+        if entry is not None:
+            client = entry.get("client")
+            try:
+                if isinstance(client, openai.OpenAI):
+                    client.close()
+            except Exception:
+                pass
+
+    if len(_OPENAI_CLIENT_CACHE) <= _MAX_OPENAI_CLIENTS:
+        return
+
+    items = list(_OPENAI_CLIENT_CACHE.items())
+    items.sort(key=lambda kv: float(kv[1].get("last_used_at", kv[1].get("created_at", 0.0))))
+    to_remove = max(0, len(items) - _MAX_OPENAI_CLIENTS)
+    for i in range(to_remove):
+        key, entry = items[i]
+        if key in _OPENAI_CLIENT_CACHE:
+            _OPENAI_CLIENT_CACHE.pop(key, None)
+            client = entry.get("client")
+            try:
+                if isinstance(client, openai.OpenAI):
+                    client.close()
+            except Exception:
+                pass
 
 
 def _get_openai_client(base_url: Optional[str], api_key: str) -> openai.OpenAI:
     key = (base_url or "", api_key or "")
-    client = _OPENAI_CLIENT_CACHE.get(key)
-    if client is None:
-        client = openai.OpenAI(
-            base_url=base_url,
-            api_key=api_key,
-            timeout=120,
-        )
-        _OPENAI_CLIENT_CACHE[key] = client
+    now = time.time()
+
+    _cleanup_openai_cache(now)
+
+    entry = _OPENAI_CLIENT_CACHE.get(key)
+    if entry is not None:
+        client = entry.get("client")
+        if isinstance(client, openai.OpenAI):
+            entry["last_used_at"] = now
+            return client
+
+    client = openai.OpenAI(
+        base_url=base_url,
+        api_key=api_key,
+        timeout=120,
+    )
+    _OPENAI_CLIENT_CACHE[key] = {
+        "client": client,
+        "created_at": now,
+        "last_used_at": now,
+    }
+    _cleanup_openai_cache(now)
     return client
 
 class OpenAIClientAdapter(object):
@@ -119,6 +192,8 @@ class Client(object):
         """
         # Configure LiteLLM 
 
+        max_attempts = 3
+
         if self.endpoint == "openai":
             base_url = self.params.get("api_base", None)
             if isinstance(base_url, str):
@@ -150,147 +225,148 @@ class Client(object):
             if self.model.startswith("gpt-5") or self.model.startswith("o1") or self.model.startswith("o3"):
                 completion_params["reasoning_effort"] = "low"
             
-            try:
-                if not is_local_base:
-                    client = _get_openai_client(base_url, api_key)
-                    return client.chat.completions.create(**completion_params, stream=stream)
-                raise RuntimeError("local_base_use_httpx")
-            except Exception as e:
-                status = getattr(e, "status_code", None)
-                if status is None:
-                    resp = getattr(e, "response", None)
-                    status = getattr(resp, "status_code", None)
+            attempt = 0
+            while True:
+                try:
+                    if not is_local_base:
+                        client = _get_openai_client(base_url, api_key)
+                        return client.chat.completions.create(**completion_params, stream=stream)
+                    raise RuntimeError("local_base_use_httpx")
+                except Exception as e:
+                    status = getattr(e, "status_code", None)
+                    if status is None:
+                        resp = getattr(e, "response", None)
+                        status = getattr(resp, "status_code", None)
 
-                # Fallback for llama.cpp/openai-compatible servers where the OpenAI SDK may misbehave.
-                if (is_local_base or (status is not None and int(status) >= 500)) and isinstance(base_url, str):
-                    url = base_url.rstrip("/") + "/chat/completions"
-                    headers = {
-                        "Authorization": f"Bearer {api_key}",
-                        "Content-Type": "application/json",
-                        "Accept": "application/json",
-                    }
+                    # Fallback for llama.cpp/openai-compatible servers where the OpenAI SDK may misbehave.
+                    if (is_local_base or (status is not None and int(status) >= 500)) and isinstance(base_url, str):
+                        url = base_url.rstrip("/") + "/chat/completions"
+                        headers = {
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json",
+                            "Accept": "application/json",
+                        }
 
-                    # llama.cpp text-only servers may not support image inputs.
-                    # If messages contain multi-part content with image_url, drop the image parts.
-                    filtered_messages = []
-                    try:
-                        for m in messages:
-                            if not isinstance(m, dict):
-                                filtered_messages.append(m)
-                                continue
-                            c = m.get("content")
-                            if isinstance(c, list):
-                                text_parts = []
-                                for part in c:
-                                    if isinstance(part, dict) and part.get("type") == "text":
-                                        t = part.get("text")
-                                        if isinstance(t, str) and t:
-                                            text_parts.append(t)
-                                m2 = dict(m)
-                                m2["content"] = "\n".join(text_parts)
-                                filtered_messages.append(m2)
-                            else:
-                                filtered_messages.append(m)
-                    except Exception:
-                        filtered_messages = messages
-
-                    fallback_max_tokens = int(max_tokens) if max_tokens is not None else (512 if stream else 64)
-                    payload = {
-                        "model": self.model,
-                        "messages": filtered_messages,
-                        "max_tokens": fallback_max_tokens,
-                        "stream": bool(stream),
-                    }
-
-                    def _raise_for_status_with_debug(resp: httpx.Response, err: Exception):
-                        # For streaming responses, accessing .text requires reading the body first.
-                        body_preview = ""
+                        filtered_messages = []
                         try:
-                            if resp.is_stream_consumed is False:
-                                resp.read()
-                            body_preview = (resp.text or "")[:800]
+                            for m in messages:
+                                if not isinstance(m, dict):
+                                    filtered_messages.append(m)
+                                    continue
+                                c = m.get("content")
+                                if isinstance(c, list):
+                                    text_parts = []
+                                    for part in c:
+                                        if isinstance(part, dict) and part.get("type") == "text":
+                                            t = part.get("text")
+                                            if isinstance(t, str) and t:
+                                                text_parts.append(t)
+                                    m2 = dict(m)
+                                    m2["content"] = "\n".join(text_parts)
+                                    filtered_messages.append(m2)
+                                else:
+                                    filtered_messages.append(m)
                         except Exception:
-                            body_preview = ""
-                        headers_preview = dict(resp.headers)
-                        raise httpx.HTTPStatusError(
-                            f"{err} response_headers={headers_preview} response_body={body_preview}",
-                            request=resp.request,
-                            response=resp,
-                        )
+                            filtered_messages = messages
 
-                    # When stream=True, return an iterable of chunks compatible with OpenAI SDK streaming
-                    if stream:
-                        class _Delta:
-                            def __init__(self, c):
+                        fallback_max_tokens = int(max_tokens) if max_tokens is not None else (512 if stream else 64)
+                        payload = {
+                            "model": self.model,
+                            "messages": filtered_messages,
+                            "max_tokens": fallback_max_tokens,
+                            "stream": bool(stream),
+                        }
+
+                        def _raise_for_status_with_debug(resp: httpx.Response, err: Exception):
+                            body_preview = ""
+                            try:
+                                if resp.is_stream_consumed is False:
+                                    resp.read()
+                                body_preview = (resp.text or "")[:800]
+                            except Exception:
+                                body_preview = ""
+                            headers_preview = dict(resp.headers)
+                            raise httpx.HTTPStatusError(
+                                f"{err} response_headers={headers_preview} response_body={body_preview}",
+                                request=resp.request,
+                                response=resp,
+                            )
+
+                        if stream:
+                            class _Delta:
+                                def __init__(self, c):
+                                    self.content = c
+
+                            class _Choice:
+                                def __init__(self, c):
+                                    self.delta = _Delta(c)
+
+                            class _Chunk:
+                                def __init__(self, c):
+                                    self.choices = [_Choice(c)]
+
+                            def _iter_stream_chunks():
+                                with _FALLBACK_HTTPX_CLIENT.stream("POST", url, headers=headers, json=payload) as r:
+                                    try:
+                                        r.raise_for_status()
+                                    except Exception as hx_err:
+                                        _raise_for_status_with_debug(r, hx_err)
+
+                                    for line in r.iter_lines():
+                                        if not line:
+                                            continue
+                                        if isinstance(line, bytes):
+                                            line = line.decode("utf-8", errors="replace")
+                                        line = line.strip()
+                                        if not line.startswith("data:"):
+                                            continue
+                                        data_str = line[len("data:"):].strip()
+                                        if data_str == "[DONE]":
+                                            break
+                                        try:
+                                            import json as _json
+                                            data = _json.loads(data_str)
+                                        except Exception:
+                                            continue
+
+                                        delta = ((data.get("choices") or [{}])[0].get("delta") or {})
+                                        delta_content = delta.get("content")
+                                        yield _Chunk(delta_content)
+
+                            return _iter_stream_chunks()
+
+                        r = _FALLBACK_HTTPX_CLIENT.post(url, headers=headers, json=payload)
+                        try:
+                            r.raise_for_status()
+                        except Exception as hx_err:
+                            _raise_for_status_with_debug(r, hx_err)
+                        data = r.json()
+
+                        msg = (data.get("choices") or [{}])[0].get("message") or {}
+                        content = msg.get("content") or ""
+                        finish_reason = (data.get("choices") or [{}])[0].get("finish_reason")
+
+                        class _Msg:
+                            def __init__(self, c: str):
+                                self.role = "assistant"
                                 self.content = c
 
                         class _Choice:
-                            def __init__(self, c):
-                                self.delta = _Delta(c)
+                            def __init__(self, c: str, fr=None):
+                                self.message = _Msg(c)
+                                self.finish_reason = fr
 
-                        class _Chunk:
-                            def __init__(self, c):
-                                self.choices = [_Choice(c)]
+                        class _Resp:
+                            def __init__(self, c: str, fr=None):
+                                self.choices = [_Choice(c, fr)]
 
-                        def _iter_stream_chunks():
-                            with _FALLBACK_HTTPX_CLIENT.stream("POST", url, headers=headers, json=payload) as r:
-                                try:
-                                    r.raise_for_status()
-                                except Exception as hx_err:
-                                    _raise_for_status_with_debug(r, hx_err)
+                        return _Resp(content, finish_reason)
 
-                                for line in r.iter_lines():
-                                    if not line:
-                                        continue
-                                    if isinstance(line, bytes):
-                                        line = line.decode("utf-8", errors="replace")
-                                    line = line.strip()
-                                    if not line.startswith("data:"):
-                                        continue
-                                    data_str = line[len("data:"):].strip()
-                                    if data_str == "[DONE]":
-                                        break
-                                    try:
-                                        import json as _json
-                                        data = _json.loads(data_str)
-                                    except Exception:
-                                        continue
-
-                                    delta = ((data.get("choices") or [{}])[0].get("delta") or {})
-                                    delta_content = delta.get("content")
-                                    yield _Chunk(delta_content)
-
-                        return _iter_stream_chunks()
-
-                    # Non-streaming fallback
-                    r = _FALLBACK_HTTPX_CLIENT.post(url, headers=headers, json=payload)
-                    try:
-                        r.raise_for_status()
-                    except Exception as hx_err:
-                        _raise_for_status_with_debug(r, hx_err)
-                    data = r.json()
-
-                    msg = (data.get("choices") or [{}])[0].get("message") or {}
-                    content = msg.get("content") or ""
-                    finish_reason = (data.get("choices") or [{}])[0].get("finish_reason")
-
-                    class _Msg:
-                        def __init__(self, c: str):
-                            self.role = "assistant"
-                            self.content = c
-
-                    class _Choice:
-                        def __init__(self, c: str, fr=None):
-                            self.message = _Msg(c)
-                            self.finish_reason = fr
-
-                    class _Resp:
-                        def __init__(self, c: str, fr=None):
-                            self.choices = [_Choice(c, fr)]
-
-                    return _Resp(content, finish_reason)
-
-                raise
+                    if attempt < max_attempts - 1 and _should_retry_exception(e):
+                        time.sleep(0.5 * (2 ** attempt))
+                        attempt += 1
+                        continue
+                    raise
         else:
 
             params = self.params.copy()
@@ -302,13 +378,22 @@ class Client(object):
                 or self.model.startswith("claude-sonnet-4-5") or self.model.startswith("claude-opus-4")):
                 params["reasoning_effort"] = "low"
 
-            return litellm.completion(
-                model=self.model,
-                messages=messages,
-                drop_params=True,
-                stream=stream,
-                **params
-            )
+            attempt = 0
+            while True:
+                try:
+                    return litellm.completion(
+                        model=self.model,
+                        messages=messages,
+                        drop_params=True,
+                        stream=stream,
+                        **params
+                    )
+                except Exception as e:
+                    if attempt < max_attempts - 1 and _should_retry_exception(e):
+                        time.sleep(0.5 * (2 ** attempt))
+                        attempt += 1
+                        continue
+                    raise
 
         
     def get_response(self, messages: list[dict], tools: Optional[list] = None):

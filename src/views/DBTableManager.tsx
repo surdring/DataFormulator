@@ -110,7 +110,8 @@ interface DBTable {
         type: string;
     }[];
     row_count: number;
-    sample_rows: any[];
+    // In light mode sample_rows may be omitted and loaded on demand
+    sample_rows?: any[];
     view_source: string | null;
 }
 
@@ -261,6 +262,7 @@ export const DBTableSelectionDialog: React.FC<{
         auth_instructions: string}>>({});
 
     const [dbTables, setDbTables] = useState<DBTable[]>([]);
+    const [loadingSamples, setLoadingSamples] = useState<Record<string, boolean>>({});
     const [selectedTabKey, setSelectedTabKey] = useState("");
 
     const [isUploading, setIsUploading] = useState<boolean>(false);
@@ -286,17 +288,57 @@ export const DBTableSelectionDialog: React.FC<{
         }
     }, [dbTables]);
 
-    // Fetch list of tables
+    // Fetch list of tables (light mode by default to avoid loading large samples)
     const fetchTables = async () => {
         if (serverConfig.DISABLE_DATABASE) return;
         try {
-            const response = await fetch(getUrls().LIST_TABLES);
+            const response = await fetch(getUrls().LIST_TABLES + '?light=true');
             const data = await response.json();
             if (data.status === 'success') {
                 setDbTables(data.tables);
             }
         } catch (error) {
             setSystemMessage('Failed to fetch tables, please check if the server is running', "error");
+        }
+    };
+
+    // On-demand sample loading for a single table using /api/tables/sample-table
+    const fetchSampleRows = async (tableName: string): Promise<any[] | null> => {
+        try {
+            setLoadingSamples(prev => ({ ...prev, [tableName]: true }));
+            const response = await fetch(getUrls().SAMPLE_TABLE, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    table: tableName,
+                    size: 1000,
+                }),
+            });
+            const data = await response.json();
+            if (data.status === 'success') {
+                return data.rows;
+            } else {
+                setSystemMessage(data.message || `Failed to load samples for table ${tableName}`, "error");
+                return null;
+            }
+        } catch (error) {
+            setSystemMessage('Failed to load samples, please check if the server is running', "error");
+            return null;
+        } finally {
+            setLoadingSamples(prev => {
+                const next = { ...prev };
+                delete next[tableName];
+                return next;
+            });
+        }
+    };
+
+    const loadSampleRowsForTable = async (tableName: string) => {
+        const rows = await fetchSampleRows(tableName);
+        if (rows) {
+            setDbTables(prev => prev.map(t => t.name === tableName ? { ...t, sample_rows: rows } : t));
         }
     };
 
@@ -503,7 +545,7 @@ export const DBTableSelectionDialog: React.FC<{
         }
     };
 
-    const handleAddTableToDF = (dbTable: DBTable) => {
+    const handleAddTableToDF = async (dbTable: DBTable) => {
         const convertSqlTypeToAppType = (sqlType: string): Type => {
             // Convert SQL types to application types
             sqlType = sqlType.toUpperCase();
@@ -532,7 +574,7 @@ export const DBTableSelectionDialog: React.FC<{
                     levels: []
                 }
             }), {}),
-            rows: dbTable.sample_rows,
+            rows: dbTable.sample_rows ?? [],
             virtual: {
                 tableId: dbTable.name,
                 rowCount: dbTable.row_count,
@@ -541,9 +583,18 @@ export const DBTableSelectionDialog: React.FC<{
             createdBy: 'user',
             attachedMetadata: ''
         }
-       dispatch(dfActions.loadTable(table));
-       dispatch(fetchFieldSemanticType(table));
-       setTableDialogOpen(false);
+
+        // If we don't yet have sample rows but the table has data, load a sample on demand
+        if (table.rows.length === 0 && dbTable.row_count > 0) {
+            const rows = await fetchSampleRows(dbTable.name);
+            if (rows) {
+                table.rows = rows;
+            }
+        }
+
+        dispatch(dfActions.loadTable(table));
+        dispatch(fetchFieldSemanticType(table));
+        setTableDialogOpen(false);
     }
 
     const handleTabChange = (event: React.SyntheticEvent, newValue: string) => {
@@ -884,21 +935,38 @@ export const DBTableSelectionDialog: React.FC<{
                                 columnStats={tableAnalysisMap[currentTable.name] ?? []}
                             />
                         ) : (
-                            <CustomReactTable 
-                                rows={currentTable.sample_rows.map((row: any) => {
-                                    return Object.fromEntries(Object.entries(row).map(([key, value]: [string, any]) => {
-                                        return [key, String(value)];
-                                    }));
-                                }).slice(0, 9)} 
-                                columnDefs={currentTable.columns.map(col => ({
-                                    id: col.name,
-                                    label: col.name,
-                                    minWidth: 60
-                                }))}
-                                rowsPerPageNum={-1}
-                                compact={false}
-                                isIncompleteTable={currentTable.row_count > 10}
-                            />
+                            currentTable.sample_rows && currentTable.sample_rows.length > 0 ? (
+                                <CustomReactTable 
+                                    rows={currentTable.sample_rows.map((row: any) => {
+                                        return Object.fromEntries(Object.entries(row).map(([key, value]: [string, any]) => {
+                                            return [key, String(value)];
+                                        }));
+                                    }).slice(0, 9)} 
+                                    columnDefs={currentTable.columns.map(col => ({
+                                        id: col.name,
+                                        label: col.name,
+                                        minWidth: 60
+                                    }))}
+                                    rowsPerPageNum={-1}
+                                    compact={false}
+                                    isIncompleteTable={currentTable.row_count > 10}
+                                />
+                            ) : (
+                                <Box sx={{ p: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                    <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                                        Samples are loaded on demand to improve performance.
+                                    </Typography>
+                                    <Button
+                                        size="small"
+                                        variant="outlined"
+                                        sx={{ textTransform: 'none' }}
+                                        disabled={loadingSamples[currentTable.name]}
+                                        onClick={() => loadSampleRowsForTable(currentTable.name)}
+                                    >
+                                        {loadingSamples[currentTable.name] ? 'Loading…' : 'Load samples'}
+                                    </Button>
+                                </Box>
+                            )
                         )}
                     </Paper>
                     <Button 

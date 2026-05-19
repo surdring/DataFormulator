@@ -3,6 +3,9 @@
 
 from multiprocessing import Process, Pipe
 from sys import addaudithook
+from concurrent.futures import ProcessPoolExecutor
+import atexit
+import os
 import traceback
 import warnings
 import pandas as pd
@@ -59,6 +62,75 @@ def run_in_subprocess(code, allowed_objects):
     return result
 
 
+_PROCESS_POOL = None
+
+
+def _sandbox_pool_initializer():
+    warnings.filterwarnings('ignore')
+
+    def block_mischief(event, arg):
+        if type(event) != str:
+            raise
+        # Security note: keep the same constraints as subprocess_execute
+        if event == 'open' and isinstance(arg[1], str) and arg[1] != 'r':
+            print('\taudit:', event, arg)
+            raise IOError('file write forbidden')
+        if str(event).split('.')[0] in ['subprocess', 'shutil', 'winreg']:
+            print('\taudit:', event, arg)
+            raise IOError('potentially dangerous, filesystem-accessing functions forbidden')
+
+    addaudithook(block_mischief)
+    del block_mischief
+
+
+def _get_process_pool():
+    global _PROCESS_POOL
+    if _PROCESS_POOL is None:
+        max_workers_env = os.getenv('PY_SANDBOX_MAX_WORKERS')
+        max_workers = None
+        if max_workers_env:
+            try:
+                max_workers = int(max_workers_env)
+            except ValueError:
+                max_workers = None
+
+        if not max_workers or max_workers <= 0:
+            cpu_count = os.cpu_count() or 1
+            max_workers = min(4, cpu_count)
+
+        _PROCESS_POOL = ProcessPoolExecutor(
+            max_workers=max_workers,
+            initializer=_sandbox_pool_initializer,
+        )
+        atexit.register(_shutdown_process_pool)
+
+    return _PROCESS_POOL
+
+
+def _shutdown_process_pool():
+    global _PROCESS_POOL
+    if _PROCESS_POOL is not None:
+        _PROCESS_POOL.shutdown(wait=True, cancel_futures=True)
+        _PROCESS_POOL = None
+
+
+def _pool_execute(code, allowed_objects):
+    sandbox_locals = { **allowed_objects }
+    try:
+        exec(code, sandbox_locals)
+    except Exception as err:
+        error_message = f"Error: {type(err).__name__} - {str(err)}"
+        return {'status': 'error', 'error_message': error_message}
+
+    return {'status': 'ok', 'allowed_objects': {key: sandbox_locals[key] for key in allowed_objects}}
+
+
+def run_in_subprocess_pool(code, allowed_objects):
+    pool = _get_process_pool()
+    future = pool.submit(_pool_execute, code, allowed_objects)
+    return future.result()
+
+
 def run_in_main_process(code, allowed_objects):
     """run the code in the main process with some sort of safety measure, 
         faster than subprocess, but may crash the main process if the code is malicious
@@ -75,6 +147,11 @@ def run_in_main_process(code, allowed_objects):
                  'iter', 'len', 'list', 'map', 'max', 'min', 'next', 'object', 'oct', 'ord', 'pow',
                  'range', 'repr', 'reversed', 'round', 'set', 'slice', 'sorted', 'str', 'sum', 'tuple',
                  'type', 'zip', '__import__', 'Exception']:  # Note: we need __import__ for importing allowed modules
+        if name in __builtins__:
+            safe_builtins[name] = __builtins__[name]
+
+    # Allow common built-in exceptions so generated code can raise them.
+    for name in ['ValueError', 'TypeError', 'KeyError', 'IndexError', 'RuntimeError', 'AssertionError']:
         if name in __builtins__:
             safe_builtins[name] = __builtins__[name]
 
@@ -127,7 +204,7 @@ output_df = transform_data(*df_list)
 '''
 
     if exec_python_in_subprocess:
-        result = run_in_subprocess(assemble_code, allowed_objects)
+        result = run_in_subprocess_pool(assemble_code, allowed_objects)
     else:
         result = run_in_main_process(assemble_code, allowed_objects)
 
@@ -159,7 +236,7 @@ new_column = derive_new_column(df)
     }
 
     if exec_python_in_subprocess:
-        result = run_in_subprocess(assemble_code, allowed_objects)
+        result = run_in_subprocess_pool(assemble_code, allowed_objects)
     else:
         result = run_in_main_process(assemble_code, allowed_objects)
 

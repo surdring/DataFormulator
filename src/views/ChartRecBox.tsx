@@ -371,7 +371,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
 
     // Function to get a question from the list with cycling
     const getQuestion = (): string => {
-        return mode === "agent" ? "let's explore something interesting about the data" : "show something interesting about the data";
+        return mode === "agent" ? t('chart.prompt.agent.default') : t('chart.prompt.interactive.default');
     };
 
     // Function to get ideas from the interactive explore agent
@@ -415,6 +415,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                 mode: mode,
                 input_tables: sourceTables.map(t => ({
                     name: t.virtual?.tableId || t.id.replace(/\.[^/.]+$/, ""),
+                    columns: t.names,
                     rows: t.rows,
                     attached_metadata: t.attachedMetadata
                 })),
@@ -450,48 +451,47 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
 
             const decoder = new TextDecoder();
 
-            let lines: string[] = [];
             let buffer = '';
-
             let runNextIdea = autoRunFirstIdea;
-            let updateState = (lines: string[]) => {
-                let dataBlocks = lines
-                    .map(line => {
-                        try {
-                            return JSON.parse(line.trim());
-                        } catch (e) {
-                            console.warn('Failed to parse idea JSON chunk:', line.slice(0, 400));
-                            return null;
-                        }
-                    })
-                    .filter(block => block != null);
+            let receivedAny = false;
+
+            const handleDataPayload = (dataPayload: string) => {
+                let block: any;
+                try {
+                    block = JSON.parse(dataPayload.trim());
+                } catch (e) {
+                    console.warn('Failed to parse idea JSON chunk:', dataPayload.slice(0, 400));
+                    return;
+                }
+
+                receivedAny = true;
 
                 if (mode === "agent") {
-                    let questions = dataBlocks.map(block => ({
+                    const newIdeas = [{
                         questions: block.questions,
                         goal: block.goal,
-                        difficulty: block.difficulty
-                    }));
-                    const newIdeas = questions.map((question: any) => ({
-                        questions: question.questions,
-                        goal: question.goal,
-                        difficulty: question.difficulty
-                    }));
-                    if (runNextIdea) {
-                        runNextIdea = false;
-                        exploreDataFromNL(newIdeas[0].questions);
-                    }
-                    setAgentIdeas(newIdeas);
+                        difficulty: block.difficulty as 'easy' | 'medium' | 'hard'
+                    }];
+
+                    setAgentIdeas(prev => {
+                        const merged = [...prev, ...newIdeas];
+                        if (runNextIdea && merged.length > 0) {
+                            runNextIdea = false;
+                            exploreDataFromNL(merged[0].questions);
+                        }
+                        return merged;
+                    });
                 } else {
-                    let questions = dataBlocks.map(block => ({
+                    const newIdeas = [{
                         text: block.text,
                         goal: block.goal,
-                        difficulty: block.difficulty,
+                        difficulty: block.difficulty as 'easy' | 'medium' | 'hard',
                         tag: block.tag
-                    }));
-                    setIdeas(questions);
+                    }];
+
+                    setIdeas(prev => [...prev, ...newIdeas]);
                 }
-            }
+            };
 
             try {
                 while (true) {
@@ -513,16 +513,12 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                             .join("\n");
 
                         if (dataPayload) {
-                            lines.push(dataPayload);
+                            handleDataPayload(dataPayload);
                         }
                     }
 
-                    if (events.length > 0) {
-                        updateState(lines);
-                    }
-
-                    // For UI thinking buffer, show the raw pending buffer tail
-                    setThinkingBuffer(buffer);
+                    // For UI thinking buffer, show only the tail of the pending buffer
+                    setThinkingBuffer(buffer.slice(-200));
                 }
             } finally {
                 reader.releaseLock();
@@ -536,16 +532,15 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                     .map(l => l.slice("data:".length).trim())
                     .join("\n");
                 if (dataPayload) {
-                    lines.push(dataPayload);
+                    handleDataPayload(dataPayload);
                 } else {
                     console.warn('SSE tail without data: prefix:', buffer.slice(0, 400));
                 }
             }
-            updateState(lines);
 
             // Process the final result
-            if (lines.length == 0) {
-                throw new Error('No valid results returned from agent');
+            if (!receivedAny) {
+                throw new Error(t('messages.chart.noResultReturned'));
             }
         } catch (error) {
             console.error('Error getting ideas from agent:', error);
@@ -553,8 +548,8 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                 "timestamp": Date.now(),
                 "type": "error",
                 "component": "chart builder",
-                "value": "Failed to get ideas from the exploration agent. Please try again.",
-                "detail": error instanceof Error ? error.message : 'Unknown error'
+                "value": t('messages.chart.ideasFailed'),
+                "detail": error instanceof Error ? error.message : t('messages.common.unknownError')
             }));
         } finally {
             setIsLoadingIdeas(false);
@@ -615,7 +610,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                 "timestamp": Date.now(),
                 "type": "error",
                 "component": "chart builder",
-                "value": "No table selected for data formulation.",
+                "value": t('messages.chart.noTable'),
             }));
             return;
         }
@@ -639,6 +634,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
             mode: 'formulate',
             input_tables: actionTables.map(t => ({
                 name: t.virtual?.tableId || t.id.replace(/\.[^/.]+$/, ""),
+                columns: t.names,
                 rows: t.rows,
                 attached_metadata: t.attachedMetadata
             })),
@@ -672,6 +668,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                     input_tables: actionTables.map(t => {
                         return { 
                             name: t.virtual?.tableId || t.id.replace(/\.[^/.]+$/ , ""), 
+                            columns: t.names,
                             rows: t.rows, 
                             attached_metadata: t.attachedMetadata 
                         }}),
@@ -693,6 +690,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                     input_tables: actionTables.map(t => {
                         return { 
                             name: t.virtual?.tableId || t.id.replace(/\.[^/.]+$/ , ""), 
+                            columns: t.names,
                             rows: t.rows, 
                             attached_metadata: t.attachedMetadata 
                         }}),
@@ -741,7 +739,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                             "timestamp": Date.now(),
                             "type": "error",
                             "component": "chart builder",
-                            "value": `Data formulation failed, please try again.`,
+                            "value": t('messages.chart.formulationFailed'),
                             "code": code,
                             "detail": errorMessage
                         }));
@@ -749,9 +747,24 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                         const candidate = candidates[0];
                         const code = candidate["code"];
                         const rows = candidate["content"]["rows"];
+                        const resultColumns = candidate?.["content"]?.["columns"];
                         const dialog = candidate["dialog"];
                         const refinedGoal = candidate['refined_goal'];
-                        const displayInstruction = refinedGoal['display_instruction'];
+                        const displayInstruction = refinedGoal?.['display_instruction'];
+
+                        const safeRows = Array.isArray(rows) ? rows : [];
+                        const explicitNames = Array.isArray(resultColumns) ? resultColumns : undefined;
+                        if (safeRows.length === 0 && (!explicitNames || explicitNames.length === 0)) {
+                            dispatch(dfActions.addMessages({
+                                "timestamp": Date.now(),
+                                "type": "error",
+                                "component": "chart builder",
+                                "value": t('messages.chart.formulationFailed'),
+                                "code": code,
+                                "detail": t('messages.chart.formulationEmptyResultNoSchema')
+                            }));
+                            return;
+                        }
 
                         const candidateTableId = candidate["content"]["virtual"] 
                             ? candidate["content"]["virtual"]["table_name"] 
@@ -760,8 +773,14 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                         // Create new table
                         const candidateTable = createDictTable(
                             candidateTableId,
-                            rows,
+                            safeRows,
                             undefined // No derive info for ChartRecBox - it's NL-driven without triggers
+                            ,
+                            undefined,
+                            false,
+                            'agent',
+                            '',
+                            explicitNames
                         );
 
                         let refChart = generateFreshChart(tableId, 'Auto') as Chart;
@@ -776,7 +795,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                                 tableId: tableId,
                                 sourceTableIds: selectedTableIds,
                                 instruction: instruction,
-                                displayInstruction: displayInstruction,
+                                displayInstruction: displayInstruction || instruction,
                                 chart: refChart, // No upfront chart reference
                                 resultTableId: candidateTableId
                             }
@@ -828,7 +847,8 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                             "timestamp": Date.now(),
                             "component": "chart builder",
                             "type": "success",
-                            "value": `Data formulation: "${displayInstruction}"`
+                            "value": t('messages.chart.formulationDisplayInstruction')
+                                .replace('{instruction}', displayInstruction || instruction)
                         }));
 
                         // Clear the prompt after successful formulation
@@ -841,7 +861,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                     "timestamp": Date.now(),
                     "component": "chart builder", 
                     "type": "error",
-                    "value": "No result is returned from the data formulation agent. Please try again."
+                    "value": t('messages.chart.noResultReturned')
                 }));
                 
                 setIsFormulating(false);
@@ -857,8 +877,8 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                     "timestamp": Date.now(),
                     "component": "chart builder",
                     "type": "error", 
-                    "value": `Data formulation timed out after ${config.formulateTimeoutSeconds} seconds. Consider breaking down the task, using a different model or prompt, or increasing the timeout limit.`,
-                    "detail": "Request exceeded timeout limit"
+                    "value": t('messages.chart.formulationTimeout').replace('{seconds}', String(config.formulateTimeoutSeconds)),
+                    "detail": t('messages.chart.timeoutDetail')
                 }));
                 dispatch(dfActions.deleteAgentWorkInProgress(actionId));
             } else {
@@ -866,7 +886,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                     "timestamp": Date.now(),
                     "component": "chart builder",
                     "type": "error",
-                    "value": `Data formulation failed, please try again.`,
+                    "value": t('messages.chart.formulationFailed'),
                     "detail": error.message
                 }));
                 dispatch(dfActions.deleteAgentWorkInProgress(actionId));
@@ -898,6 +918,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
             token: token,
             input_tables: actionTables.map(t => ({
                 name: t.virtual?.tableId || t.id.replace(/\.[^/.]+$/, ""),
+                columns: t.names,
                 rows: t.rows,
                 attached_metadata: t.attachedMetadata
             })),
@@ -1053,7 +1074,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                     "timestamp": Date.now(),
                     "component": "chart builder",
                     "type": "info",
-                    "value": `Exploration step ${createdTables.length} completed: ${displayInstruction}`
+                    "value": `${t('messages.chart.stepCompleted.prefix')}${createdTables.length}${t('messages.chart.stepCompleted.suffix')}${displayInstruction}`
                 }));
             }
         };
@@ -1080,7 +1101,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                     actionId: actionId, description: summary, status: status, hidden: false
                 }));
 
-                let completionMessage = `Data exploration completed.`;
+                let completionMessage = t('messages.chart.explorationCompleted');
 
                 dispatch(dfActions.addMessages({
                     "timestamp": Date.now(),
@@ -1092,13 +1113,13 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                 // Clear the prompt after successful exploration
                 setPrompt("");
             } else {
-                dispatch(dfActions.updateAgentWorkInProgress({actionId: actionId, description: "The agent got lost in the data.", status: 'warning', hidden: false}));
+                dispatch(dfActions.updateAgentWorkInProgress({actionId: actionId, description: t('messages.chart.agentLost.desc'), status: 'warning', hidden: false}));
 
                 dispatch(dfActions.addMessages({
                     "timestamp": Date.now(),
                     "component": "chart builder",
                     "type": "error",
-                    "value": "The agent got lost in the data. Please try again."
+                    "value": t('messages.chart.agentLost.toast')
                 }));
             }
         };
@@ -1158,13 +1179,13 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                                         clearTimeout(timeoutId);
                                         
                                         // Clean up the inprogress thinking when streaming fails
-                                        dispatch(dfActions.updateAgentWorkInProgress({actionId: actionId, description: data.error_message || "Error during data exploration", status: 'failed', hidden: false}));
+                                        dispatch(dfActions.updateAgentWorkInProgress({actionId: actionId, description: data.error_message || t('messages.chart.explorationError.title'), status: 'failed', hidden: false}));
                                         
                                         dispatch(dfActions.addMessages({
                                             "timestamp": Date.now(),
                                             "component": "chart builder", 
                                             "type": "error",
-                                            "value": data.error_message || "Error during data exploration. Please try again."
+                                            "value": data.error_message || t('messages.chart.explorationError.toast')
                                         }));
                                         return;
                                     }
@@ -1184,7 +1205,9 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
             clearTimeout(timeoutId);
             
             // Clean up the inprogress thinking when network errors occur
-            const errorMessage = error.name === 'AbortError' ? "Data exploration timed out" : `Data exploration failed: ${error.message}`;
+            const errorMessage = error.name === 'AbortError'
+                ? t('messages.chart.explorationTimeout')
+                : `${t('messages.chart.explorationFailed.prefix')}${error.message}`;
             dispatch(dfActions.updateAgentWorkInProgress({actionId: actionId, description: errorMessage, status: 'failed', hidden: false}));
             
             if (error.name === 'AbortError') {
@@ -1192,7 +1215,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                     "timestamp": Date.now(),
                     "component": "chart builder",
                     "type": "error",
-                    "value": "Data exploration timed out. Please try again.",
+                    "value": t('messages.chart.explorationTimeout'),
                     "detail": error.message
                 }));
             } else {
@@ -1200,7 +1223,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                     "timestamp": Date.now(),
                     "component": "chart builder",
                     "type": "error",
-                    "value": `Data exploration failed: ${error.message}`,
+                    "value": `${t('messages.chart.explorationFailed.prefix')}${error.message}`,
                     "detail": error.message
                 }));
             }
@@ -1237,7 +1260,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                     }} onClick={() => {
                         setMode("interactive");
                     }}>
-                        interactive
+                        {t('chart.mode.interactive')}
                     </Button>
                     <Button variant="text" value="agent" sx={{ 
                             color: mode === "agent" ? modeColorMap['agent'] : "text.secondary", 
@@ -1245,7 +1268,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                         }} onClick={() => {
                             setMode("agent");
                         }}>
-                        agent
+                        {t('chart.mode.agent')}
                     </Button>
                 </ButtonGroup>
             </Box>
@@ -1356,7 +1379,7 @@ export const ChartRecBox: FC<ChartRecBoxProps> = function ({ tableId, placeHolde
                     {<Divider orientation="vertical" flexItem />}
                     {<Box sx={{display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 0.5, my: 1}}>
                         <Typography sx={{ fontSize: 10, color: "text.secondary", marginBottom: 0.5 }}>
-                            ideas?
+                            {t('chart.ideas.caption.question')}
                         </Typography>
                         <Tooltip title={t('chart.ideas.tooltip.getSome')}>   
                             <span>

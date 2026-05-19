@@ -8,6 +8,42 @@ import numpy as np
 
 import re
 
+
+def df_to_records_safe(df: pd.DataFrame):
+    """Convert a DataFrame to list-of-dicts for JSON responses.
+
+    - Uses ``df.to_dict(orient="records")`` instead of ``to_json + json.loads``
+      to avoid extra serialization overhead.
+    - Normalizes NaN/NA values to ``None``.
+    - Converts datetime-like values (objects exposing ``isoformat``) to ISO
+      strings so that downstream JSON encoders don't fail on non-serializable
+      objects.
+    """
+    records = df.to_dict(orient="records")
+    for row in records:
+        for key, value in list(row.items()):
+            if value is None:
+                continue
+
+            # Normalize pandas / numpy NA to None
+            try:
+                if pd.isna(value):
+                    row[key] = None
+                    continue
+            except Exception:
+                pass
+
+            # Convert datetime-like objects to ISO string
+            if hasattr(value, "isoformat"):
+                try:
+                    row[key] = value.isoformat()
+                    continue
+                except Exception:
+                    # Fallback: keep original value if isoformat fails
+                    pass
+
+    return records
+
 def string_to_py_varname(var_str): 
     var_name = re.sub(r'\W|^(?=\d)', '_', var_str)
     if keyword.iskeyword(var_name):
@@ -184,6 +220,16 @@ def get_field_summary(field_name, df, field_sample_size, max_val_chars=100):
             return None
         if isinstance(val, list):
             return str(val)
+        if isinstance(val, dict):
+            try:
+                return json.dumps(val, sort_keys=True, ensure_ascii=False, default=str)
+            except Exception:
+                return str(val)
+        if isinstance(val, np.ndarray):
+            try:
+                return str(val.tolist())
+            except Exception:
+                return str(val)
         return val
     
     try:
@@ -215,19 +261,52 @@ def get_field_summary(field_name, df, field_sample_size, max_val_chars=100):
 
     return f"{field_name} -- type: {df[field_name].dtype}, values: {val_str}"
 
-def generate_data_summary(input_tables, include_data_samples=True, field_sample_size=7, max_val_chars=140):
+def generate_data_summary(input_tables, include_data_samples=True, field_sample_size=7, max_val_chars=140, max_rows_per_table=500, max_columns_per_table=50):
     
     def assemble_table_summary(input_table, idx):
         table_id = f'table{idx+1}'
         name = string_to_py_varname(input_table["name"])
-        rows = input_table["rows"]
+        rows = input_table.get("rows") or []
+        columns_hint = input_table.get("columns")
+        if columns_hint is None:
+            columns_hint = input_table.get("names")
+        if not isinstance(columns_hint, list):
+            columns_hint = None
+        else:
+            try:
+                columns_hint = [str(c) for c in columns_hint if c is not None and str(c).strip() != ""]
+            except Exception:
+                columns_hint = None
+        if isinstance(rows, list) and len(rows) > max_rows_per_table:
+            rows_for_summary = rows[:max_rows_per_table]
+        else:
+            rows_for_summary = rows
         description = input_table.get("attached_metadata", "")
-        
-        df = pd.DataFrame(rows)
-        fields_summary = '\n'.join(['\t*' + get_field_summary(fname, df, field_sample_size, max_val_chars)  for fname in list(df.columns.values)])
+
+        df = pd.DataFrame(rows_for_summary)
+        if (df is None or (isinstance(df, pd.DataFrame) and len(df.columns) == 0)) and columns_hint:
+            df = pd.DataFrame(columns=columns_hint)
+        columns = list(df.columns.values)
+        if max_columns_per_table is not None and len(columns) > max_columns_per_table:
+            selected_columns = columns[:max_columns_per_table]
+        else:
+            selected_columns = columns
+
+        fields_summary = '\n'.join(['\t*' + get_field_summary(fname, df, field_sample_size, max_val_chars)  for fname in selected_columns])
 
         fields_section = f'## fields\n{fields_summary}\n\n'
-        sample_section = f'## sample\n{pd.DataFrame(rows[:5]).to_string()}\n......\n\n' if include_data_samples else ''
+
+        if include_data_samples:
+            sample_df = pd.DataFrame(rows[:5])
+            if (sample_df is None or (isinstance(sample_df, pd.DataFrame) and len(sample_df.columns) == 0)) and selected_columns:
+                sample_df = pd.DataFrame(columns=selected_columns)
+            if isinstance(sample_df, pd.DataFrame) and not sample_df.empty:
+                sample_cols = [c for c in sample_df.columns if c in selected_columns]
+                if sample_cols:
+                    sample_df = sample_df[sample_cols]
+            sample_section = f'## sample\n{sample_df.to_string()}\n......\n\n'
+        else:
+            sample_section = ''
         description_section = f'## description\n{description}\n\n' if description else ''
 
         summary_str = f'''# {table_id} ({name})\n\n{description_section}{fields_section}{sample_section}'''

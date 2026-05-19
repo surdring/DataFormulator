@@ -39,6 +39,9 @@ Guidelines for question suggestions:
         - questions that deepdive from the provided data to further refine the exploration (zoom-in).
         - questions that branch out from the provided data to explore new related directions (zoom-out).
     - if suitable, suggest a question about statistical analysis: forecasting, regression, or clustering.
+    - IMPORTANT: avoid suggesting training-heavy ML models that are unlikely to run in this tool (e.g., ARIMA/LSTM/Prophet/XGBoost).
+      If you suggest forecasting, phrase it in a way that can be achieved with simple transformations and visualization (e.g., trend lines, rolling averages,
+      year-over-year comparisons, simple linear regression), without requiring model training libraries.
 7. VISUALIZATION: each question should be visualizable with a chart.
 8. FORMATTING: for each question, include a 'goal' that concisely summarizes the essence of the question. 
     - The goal should all be a short single sentence (<10 words).
@@ -79,6 +82,9 @@ Guidelines for question suggestions:
         - medium questions can be 1-2 sentences exploratory questions
         - hard questions should introduce some new analysis concept but still make it concise
     - if suitable, include a group of questions that are related to statistical analysis: forecasting, regression, or clustering.
+    - IMPORTANT: avoid suggesting training-heavy ML models that are unlikely to run in this tool (e.g., ARIMA/LSTM/Prophet/XGBoost).
+      If you suggest forecasting, phrase it in a way that can be achieved with simple transformations and visualization (e.g., trend lines, rolling averages,
+      year-over-year comparisons, simple linear regression), without requiring model training libraries.
 6. QUESTIONS WITHIN A QUESTION GROUP:
     - raise new questions that are related to the user's goal, do not repeat questions that have already been explored in the context provided to you.
     - if the user provides a start question, suggested questions should be related to the start question.

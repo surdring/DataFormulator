@@ -80,19 +80,30 @@ export function MessageSnackbar() {
     // Helper function to format timestamp
     const formatTimestamp = (timestamp: number) => {
         const timestampMs = timestamp < 1e12 ? timestamp * 1000 : timestamp;
-        return new Date(timestampMs).toLocaleString('en-US', { 
-            hour: "2-digit", 
-            minute: "2-digit", 
+        return new Date(timestampMs).toLocaleString('zh-CN', {
+            hour: "2-digit",
+            minute: "2-digit",
             hour12: false
             //second: "2-digit" 
         });
+    };
+
+    const getComponentLabel = (component: string) => {
+        const normalized = (component || '').trim().toLowerCase();
+        const keyMap: Record<string, string> = {
+            'chart builder': 'messages.component.chartBuilder',
+            'encoding shelf': 'messages.component.encodingShelf',
+            'data formulator': 'messages.component.dataFormulator',
+        };
+        const key = keyMap[normalized];
+        return key ? t(key) : component;
     };
 
     const action = (
         <React.Fragment>
             <IconButton
                 size="small"
-                aria-label="close"
+                aria-label={t('common.close')}
                 color="inherit"
                 onClick={handleClose}
             >
@@ -157,7 +168,7 @@ export function MessageSnackbar() {
                 open={openMessages}
                 anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
                 sx={{maxWidth: '500px', maxHeight: '70vh'}}
-            >
+                children={
                 <Paper elevation={3} sx={{
                     width: '100%',
                     color: 'text.primary',
@@ -169,13 +180,13 @@ export function MessageSnackbar() {
                     {/* Header */}
                     <Box sx={{display: 'flex', alignItems: 'center', px: 1.5}}>
                         <Typography variant="subtitle1" sx={{fontSize: 12, flexGrow: 1, color: 'text.secondary'}}>
-                            system messages ({messages.length})
+                            {t('messages.panel.header').replace('{count}', String(messages.length))}
                         </Typography>
                         <Tooltip title={t('messages.panel.clearAll')}>
                             <IconButton
                                 size="small"
                                 color="warning"
-                                aria-label="delete"
+                                aria-label={t('common.delete')}
                                 onClick={() => {
                                     dispatch(dfActions.clearMessages());
                                     dispatch(dfActions.setDisplayedMessageIndex(0));
@@ -187,7 +198,7 @@ export function MessageSnackbar() {
                         </Tooltip>
                         <IconButton
                             size="small"
-                            aria-label="close"
+                            aria-label={t('common.close')}
                             onClick={() => setOpenMessages(false)}
                         >
                             <CloseIcon fontSize="small" />
@@ -203,7 +214,7 @@ export function MessageSnackbar() {
                         }}
                     >
                         {messages.length == 0 && 
-                        <Typography fontSize={12} component="span" sx={{margin: "auto", m: 1, opacity: 0.7, fontStyle: 'italic'}}>There are no messages yet</Typography>}
+                        <Typography fontSize={12} component="span" sx={{margin: "auto", m: 1, opacity: 0.7, fontStyle: 'italic'}}>{t('messages.panel.empty')}</Typography>}
                         {groupedMessages.map((msg, index) => (
                             <Alert icon={false} key={index} severity={msg.type} sx={{ 
                                 mb: 0.5, py: 0, px: 1,
@@ -222,12 +233,12 @@ export function MessageSnackbar() {
                                     {msg.type == "info" && <InfoOutlineIcon sx={{fontSize: 16, mr: 0.5, color: 'info.main'}} />}
                                     {msg.type == "success" && <CheckCircleIcon sx={{fontSize: 16, mr: 0.5, color: 'success.main'}} />}
                                     <Typography fontSize={11} component="span" >
-                                        [{formatTimestamp(msg.timestamp)}] ({msg.component}) - {msg.value}
+                                        [{formatTimestamp(msg.timestamp)}] ({getComponentLabel(msg.component)}) - {msg.value}
                                     </Typography>
                                     {msg.count > 1 && (
                                         <Chip 
                                             variant="outlined"
-                                            label={`x${msg.count}`}
+                                            label={`×${msg.count}`}
                                             color={msg.type === "error" ? "error" : msg.type === "warning" ? "warning" : msg.type === "info" ? "info" : "success"}
                                             sx={{
                                                 height: '16px',
@@ -254,7 +265,7 @@ export function MessageSnackbar() {
                                     {msg.detail && (
                                         <>
                                             <Divider textAlign="left" sx={{fontSize: 12, opacity: 0.7}}>
-                                                [details]
+                                                {t('messages.panel.details')}
                                             </Divider>
                                             <Box sx={{ borderRadius: 1, position: 'relative' }}>
                                                 <Typography fontSize={12}>{msg.detail}</Typography>
@@ -264,7 +275,7 @@ export function MessageSnackbar() {
                                     {msg.code && (
                                         <>
                                             <Divider textAlign="left" sx={{my: 1, fontSize: 12, opacity: 0.7}}>
-                                                [generated code]
+                                                {t('messages.code.section')}
                                             </Divider>
                                             <Typography fontSize={10} component="span" sx={{opacity: 0.7}}>
                                                 <pre style={{ 
@@ -282,41 +293,54 @@ export function MessageSnackbar() {
                             </Alert>
                         ))}
                     </Box>
-                </Paper>
-            </Snackbar>
+                </Paper>}
+            />
             
             {/* Last message snackbar */}
-            {latestMessage != undefined ? <Snackbar
-                open={openLastMessage}
-                autoHideDuration={latestMessage?.type == "error" ? 20000 : 10000}
-                anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
-                onClose={handleClose}
-                action={action}
-            >
-                <Alert onClose={handleClose} severity={latestMessage?.type} sx={{ maxWidth: '400px', maxHeight: '600px', overflow: 'auto' }}>
-                    <Typography fontSize={12} component="span" sx={{margin: "auto"}}>
-                        <b>[{formatTimestamp(latestMessage.timestamp)}] ({latestMessage.component})</b> {latestMessage?.value}
-                    </Typography> 
-                    {latestMessage?.detail ? 
-                        <Divider textAlign="left" sx={{my: 1, fontSize: 12, opacity: 0.7}} > [details] </Divider>
-                    : ""}
-                    {latestMessage?.detail ? 
-                        <Box sx={{ borderRadius: 1, position: 'relative' }} >
-                            <Typography fontSize={12} > {latestMessage?.detail} </Typography>
-                        </Box>
-                    : ""}
-                    {latestMessage?.code ? 
-                        <Divider textAlign="left" sx={{my: 1, fontSize: 12, opacity: 0.7}} > [generated code] </Divider>
-                    : ""}
-                    {latestMessage?.code ? 
-                        <Typography fontSize={10} component="span" sx={{margin: "auto", opacity: 0.7}}>
-                            <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', marginTop: 1 }}>
-                                {latestMessage?.code?.split('\n').filter(line => line.trim() !== '').join('\n')}
-                            </pre>
+            {latestMessage != undefined && (
+                <Snackbar
+                    open={openLastMessage}
+                    autoHideDuration={latestMessage.type == "error" ? 20000 : 10000}
+                    anchorOrigin={{vertical: 'bottom', horizontal: 'right'}}
+                    onClose={handleClose}
+                    action={action}
+                    children={
+                    <Alert
+                        icon={false}
+                        severity={latestMessage.type}
+                        sx={{maxWidth: "460px", borderRadius: 2, mb: 0.5}}
+                        action={action}
+                        onClose={handleClose}
+                    >
+                        <Typography fontSize={12} component="span" >
+                            <b>[{formatTimestamp(latestMessage.timestamp)}] ({getComponentLabel(latestMessage.component)})</b> {latestMessage.value}
                         </Typography>
-                    : ""}
-                </Alert>    
-            </Snackbar> : ""}
+                        {latestMessage.detail ? (
+                            <>
+                                <Divider textAlign="left" sx={{my: 1, fontSize: 12, opacity: 0.7}} >
+                                    {t('messages.panel.details')}
+                                </Divider>
+                                <Box sx={{ borderRadius: 1, position: 'relative' }} >
+                                    <Typography fontSize={12}>{latestMessage.detail}</Typography>
+                                </Box>
+                            </>
+                        ) : ""}
+                        {latestMessage.code ? (
+                            <>
+                                <Divider textAlign="left" sx={{my: 1, fontSize: 12, opacity: 0.7}} >
+                                    {t('messages.last.code.section')}
+                                </Divider>
+                                <Typography fontSize={10} component="span" sx={{margin: "auto", opacity: 0.7}}>
+                                    <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', marginTop: 1 }}>
+                                        {latestMessage.code.split('\n').filter(line => line.trim() !== '').join('\n')}
+                                    </pre>
+                                </Typography>
+                            </>
+                        ) : ""}
+                    </Alert>
+                    }
+                />
+            )}
         </Box>
     );
 }

@@ -8,6 +8,7 @@ import os
 import mimetypes
 import re
 import traceback
+import time
 mimetypes.add_type('application/javascript', '.js')
 mimetypes.add_type('application/javascript', '.mjs')
 
@@ -116,20 +117,8 @@ def check_available_models():
                 "api_base": api_base,
                 "api_version": api_version
             }
-            
-            try:
-                client = get_client(model_config)
-                response = client.get_completion(
-                    messages=[
-                        {"role": "system", "content": "You are a helpful assistant."},
-                        {"role": "user", "content": "Respond 'I can hear you.' if you can hear me."},
-                    ]
-                )
-                
-                if "I can hear you." in response.choices[0].message.content:
-                    results.append(model_config)
-            except Exception as e:
-                print(f"Error testing {provider} model {model}: {e}")
+
+            results.append(model_config)
                 
     return json.dumps(results)
 
@@ -483,14 +472,35 @@ def derive_data():
         repair_attempts = 0
         while results[0]['status'] == 'error' and repair_attempts < max_repair_attempts: # try up to n times
             error_message = results[0]['content']
-            new_instruction = f"We run into the following problem executing the code, please fix it:\n\n{error_message}\n\nPlease think step by step, reflect why the error happens and fix the code so that no more errors would occur."
+
+            pandas_groupby_agg_hint = ""
+            if isinstance(error_message, str) and "func is expected but received tuple in **kwargs" in error_message:
+                pandas_groupby_agg_hint = (
+                    "\n\nHint: This looks like a pandas groupby.agg named-aggregation incompatibility. "
+                    "Avoid using tuple-based named aggregation via kwargs (e.g., `.groupby(...)[col].agg(new=(col,'mean'))`). "
+                    "Use a more compatible pattern such as `groupby(keys)[col].agg(['mean','std']).reset_index()` and then rename columns, "
+                    "or `groupby(keys).agg({col: ['mean','std']})` and flatten column names."
+                )
+
+            new_instruction = f"We run into the following problem executing the code, please fix it:\n\n{error_message}{pandas_groupby_agg_hint}\n\nPlease think step by step, reflect why the error happens and fix the code so that no more errors would occur."
 
             prev_dialog = results[0]['dialog']
 
+            # Provide a small input sample for the repair round so the model can infer
+            # column types/format (e.g., string 'YYYYMM' vs int YYYYMM).
+            latest_data_sample = []
+            try:
+                if isinstance(input_tables, list) and len(input_tables) > 0:
+                    rows = input_tables[0].get('rows')
+                    if isinstance(rows, list):
+                        latest_data_sample = rows[:10]
+            except Exception:
+                latest_data_sample = []
+
             if mode == "transform":
-                results = agent.followup(input_tables, prev_dialog, [], chart_type, chart_encodings, new_instruction, n=1)
+                results = agent.followup(input_tables, prev_dialog, latest_data_sample, chart_type, chart_encodings, new_instruction, n=1)
             if mode == "recommendation":
-                results = agent.followup(input_tables, prev_dialog, [], new_instruction, n=1)
+                results = agent.followup(input_tables, prev_dialog, latest_data_sample, new_instruction, n=1)
 
             repair_attempts += 1
         
@@ -523,6 +533,17 @@ def explore_data_streaming():
             agent_exploration_rules = content.get("agent_exploration_rules", "")
             agent_coding_rules = content.get("agent_coding_rules", "")
 
+            start_time = time.perf_counter()
+            total_rows = 0
+            try:
+                for table in input_tables:
+                    rows = table.get("rows")
+                    if isinstance(rows, list):
+                        total_rows += len(rows)
+            except Exception:
+                # If counting rows fails for any reason, fall back to 0
+                total_rows = 0
+
             logger.info("== input tables ===>")
             for table in input_tables:
                 logger.info(f"===> Table: {table['name']} (first 5 rows)")
@@ -544,6 +565,11 @@ def explore_data_streaming():
             exec_python_in_subprocess = current_app.config['CLI_ARGS']['exec_python_in_subprocess']
 
             try:
+                pending_lines: list[str] = []
+                pending_size = 0
+                FLUSH_BYTES = 4096
+                FLUSH_LINES = 5
+
                 for result in run_exploration_flow_streaming(
                     model_config=model_config,
                     input_tables=input_tables,
@@ -562,12 +588,38 @@ def explore_data_streaming():
                         "result": result 
                     }
                     
-                    yield json.dumps(response_data) + '\n'
-                    
+                    line = json.dumps(response_data) + '\n'
+                    pending_lines.append(line)
+                    pending_size += len(line)
+
+                    should_flush = (
+                        len(pending_lines) >= FLUSH_LINES or
+                        pending_size >= FLUSH_BYTES or
+                        result.get("type") == "completion"
+                    )
+
+                    if should_flush:
+                        yield ''.join(pending_lines)
+                        pending_lines = []
+                        pending_size = 0
+
                     # Break if we get a completion result
                     if result.get("type") == "completion":
                         break
             
+                if pending_lines:
+                    yield ''.join(pending_lines)
+                
+                elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+                logger.info(
+                    "explore_data_streaming completed in %.1f ms (tables=%d, total_rows=%d, language=%s, max_iterations=%d)",
+                    elapsed_ms,
+                    len(input_tables),
+                    total_rows,
+                    language,
+                    max_iterations,
+                )
+
             except Exception as e:
                 logger.setLevel(logging.WARNING)
                 logger.error(f"Error in exploration flow: {e}")
@@ -647,7 +699,17 @@ def refine_data():
         repair_attempts = 0
         while results[0]['status'] == 'error' and repair_attempts < max_repair_attempts: # only try once
             error_message = results[0]['content']
-            new_instruction = f"We run into the following problem executing the code, please fix it:\n\n{error_message}\n\nPlease think step by step, reflect why the error happens and fix the code so that no more errors would occur."
+
+            pandas_groupby_agg_hint = ""
+            if isinstance(error_message, str) and "func is expected but received tuple in **kwargs" in error_message:
+                pandas_groupby_agg_hint = (
+                    "\n\nHint: This looks like a pandas groupby.agg named-aggregation incompatibility. "
+                    "Avoid using tuple-based named aggregation via kwargs (e.g., `.groupby(...)[col].agg(new=(col,'mean'))`). "
+                    "Use a more compatible pattern such as `groupby(keys)[col].agg(['mean','std']).reset_index()` and then rename columns, "
+                    "or `groupby(keys).agg({col: ['mean','std']})` and flatten column names."
+                )
+
+            new_instruction = f"We run into the following problem executing the code, please fix it:\n\n{error_message}{pandas_groupby_agg_hint}\n\nPlease think step by step, reflect why the error happens and fix the code so that no more errors would occur."
             prev_dialog = results[0]['dialog']
 
             results = agent.followup(input_tables, prev_dialog, [], chart_type, chart_encodings, new_instruction, n=1)

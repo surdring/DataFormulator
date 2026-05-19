@@ -4,14 +4,23 @@ import duckdb
 import os
 
 from data_formulator.data_loader.external_data_loader import ExternalDataLoader, sanitize_table_name
-from typing import Dict, Any, List
+from typing import Dict, Any, List, TYPE_CHECKING
 from data_formulator.security import validate_sql_query
 
-try:
-    import boto3
-    BOTO3_AVAILABLE = True
-except ImportError:
-    BOTO3_AVAILABLE = False
+if TYPE_CHECKING:
+    import boto3  # type: ignore
+
+
+def _ensure_boto3():
+    global boto3  # type: ignore[name-defined]
+    try:
+        import boto3  # type: ignore
+    except ImportError as e:
+        raise ImportError(
+            "boto3 is required for S3 connections. "
+            "Install with: pip install boto3"
+        ) from e
+    return boto3
 
 class S3DataLoader(ExternalDataLoader):
 
@@ -64,12 +73,8 @@ class S3DataLoader(ExternalDataLoader):
         """
 
     def __init__(self, params: Dict[str, Any], duck_db_conn: duckdb.DuckDBPyConnection):
-        if not BOTO3_AVAILABLE:
-            raise ImportError(
-                "boto3 is required for S3 connections. "
-                "Install with: pip install boto3"
-            )
-        
+        _ensure_boto3()
+
         self.params = params
         self.duck_db_conn = duck_db_conn
         
@@ -93,7 +98,7 @@ class S3DataLoader(ExternalDataLoader):
 
     def list_tables(self, table_filter: str = None) -> List[Dict[str, Any]]:
         # Use boto3 to list objects in the bucket
-        import boto3
+        boto3 = _ensure_boto3()
         
         s3_client = boto3.client(
             's3',
@@ -217,11 +222,10 @@ class S3DataLoader(ExternalDataLoader):
         return json.loads(self.duck_db_conn.execute(query).df().head(10).to_json(orient="records"))
 
     def ingest_data_from_query(self, query: str, name_as: str):
-        # Execute the query and get results as a DataFrame
+        # Execute the query directly in DuckDB and create table without往返 pandas
         result, error_message = validate_sql_query(query)
         if not result:
             raise ValueError(error_message)
-        
-        df = self.duck_db_conn.execute(query).df()
-        # Use the base class's method to ingest the DataFrame
-        self.ingest_df_to_duckdb(df, sanitize_table_name(name_as))
+
+        sanitized_name = sanitize_table_name(name_as)
+        self.ingest_query_to_duckdb(query, sanitized_name)

@@ -159,7 +159,7 @@ const initialState: DataFormulatorState = {
     },
 
     config: {
-        formulateTimeoutSeconds: 60,
+        formulateTimeoutSeconds: 120,
         maxRepairAttempts: 1,
         defaultChartWidth: 300,
         defaultChartHeight: 300,
@@ -175,14 +175,49 @@ const initialState: DataFormulatorState = {
     generatedReports: []
 }
 
-let getUnrefedDerivedTableIds = (state: DataFormulatorState) => {
-    // find tables directly referred by charts
-    let allCharts = dfSelectors.getAllCharts(state);
-    let chartRefedTables = allCharts.map(chart => getDataTable(chart, state.tables, allCharts, state.conceptShelfItems)).map(t => t.id);
-    let tableWithDescendants = state.tables.filter(table => state.tables.some(t => t.derive?.trigger.tableId == table.id)).map(t => t.id);
+const selectActiveModel = createSelector(
+    (state: any) => state.models as ModelConfig[],
+    (state: any) => state.selectedModelId as string | undefined,
+    (models, selectedModelId) => {
+        return models.find(m => m.id == selectedModelId) || models[0];
+    }
+);
 
-    return state.tables.filter(table => table.derive && !tableWithDescendants.includes(table.id) && !chartRefedTables.includes(table.id)).map(t => t.id);
-} 
+const selectAllChartsInternal = createSelector(
+    (state: any) => state.charts as Chart[],
+    (state: any) => state.tables as DictTable[],
+    (userCharts, tables) => {
+        const triggerCharts = tables
+            .filter(t => t.derive?.trigger?.chart)
+            .map(t => t.derive?.trigger?.chart) as Chart[];
+        return [...userCharts, ...triggerCharts];
+    }
+);
+
+const selectUnrefedDerivedTableIds = createSelector(
+    (state: any) => state.tables as DictTable[],
+    selectAllChartsInternal,
+    (state: any) => state.conceptShelfItems as FieldItem[],
+    (tables, allCharts, conceptShelfItems) => {
+        const chartRefedTables = allCharts
+            .map((chart: Chart) => getDataTable(chart, tables, allCharts, conceptShelfItems).id);
+
+        const tableWithDescendants = tables
+            .filter((table: DictTable) =>
+                tables.some((t: DictTable) => t.derive?.trigger.tableId == table.id)
+            )
+            .map((t: DictTable) => t.id);
+
+        return tables
+            .filter(
+                (table: DictTable) =>
+                    table.derive &&
+                    !tableWithDescendants.includes(table.id) &&
+                    !chartRefedTables.includes(table.id)
+            )
+            .map((t: DictTable) => t.id);
+    }
+);
 
 let deleteChartsRoutine = (state: DataFormulatorState, chartIds: string[]) => {
     let charts = state.charts.filter(c => !chartIds.includes(c.id));
@@ -208,7 +243,7 @@ let deleteChartsRoutine = (state: DataFormulatorState, chartIds: string[]) => {
         }
     }
 
-    let unrefedDerivedTableIds = getUnrefedDerivedTableIds(state);
+    let unrefedDerivedTableIds = selectUnrefedDerivedTableIds(state);
     let tableIdsToDelete = state.tables.filter(t => !t.anchored && unrefedDerivedTableIds.includes(t.id)).map(t => t.id);
    
     state.tables = state.tables.filter(t => !tableIdsToDelete.includes(t.id));
@@ -899,7 +934,7 @@ export const dataFormulatorSlice = createSlice({
             ];
             
             state.testedModels = [ 
-                ...defaultModels.map((m: ModelConfig) => {return {id: m.id, status: 'ok'}}) ,
+                ...defaultModels.map((m: ModelConfig) => {return {id: m.id, status: 'unknown'}}) ,
                 ...state.testedModels.filter(t => !defaultModels.map((m: ModelConfig) => m.id).includes(t.id))
             ]
 
@@ -929,9 +964,7 @@ export const dataFormulatorSlice = createSlice({
 })
 
 export const dfSelectors = {
-    getActiveModel: (state: DataFormulatorState) : ModelConfig => {
-        return state.models.find(m => m.id == state.selectedModelId) || state.models[0];
-    },
+    getActiveModel: selectActiveModel,
     getActiveBaseTableIds: (state: DataFormulatorState) => {
         let focusedTableId = state.focusedTableId;
         let tables = state.tables;
@@ -941,16 +974,7 @@ export const dfSelectors = {
     },
     
     // Memoized chart selector that combines both sources
-    getAllCharts: createSelector(
-        [(state: DataFormulatorState) => state.charts, 
-         (state: DataFormulatorState) => state.tables],
-        (userCharts, tables) => {
-            const triggerCharts = tables
-                .filter(t => t.derive?.trigger?.chart)
-                .map(t => t.derive?.trigger?.chart) as Chart[];
-            return [...userCharts, ...triggerCharts];
-        }
-    ),
+    getAllCharts: selectAllChartsInternal,
 
     replaceChart: (state: DataFormulatorState, chart: Chart) => {
         if (state.charts.find(c => c.id == chart.id)) {

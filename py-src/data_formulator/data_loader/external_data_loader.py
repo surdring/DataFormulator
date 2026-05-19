@@ -83,6 +83,32 @@ class ExternalDataLoader(ABC):
         self.duck_db_conn.execute(f"DROP VIEW df_temp_{random_suffix}")  # Drop the temporary view after creating the table
         
         logger.info(f"Successfully created DuckDB table '{table_name}'")
+
+    def ingest_query_to_duckdb(self, query: str, table_name: str) -> None:
+        """Create a DuckDB table directly from a SQL query without往返 pandas。
+
+        要求传入的 query 已经过 validate_sql_query 校验，table_name 需事先调用
+        sanitize_table_name 处理。函数内部会自动处理表名冲突（追加 _1/_2 后缀）。
+        """
+        import logging
+
+        logger = logging.getLogger(__name__)
+        base_name = table_name
+        counter = 1
+
+        # 确保最终表名在当前 DuckDB 实例中唯一
+        while True:
+            exists = self.duck_db_conn.execute(
+                f"SELECT COUNT(*) FROM duckdb_tables() WHERE table_name = '{table_name}'"
+            ).fetchone()[0] > 0
+            if not exists:
+                break
+            table_name = f"{base_name}_{counter}"
+            counter += 1
+
+        logger.info(f"Creating DuckDB table '{table_name}' from query")
+        self.duck_db_conn.execute(f"CREATE TABLE {table_name} AS {query}")
+        logger.info(f"Successfully created DuckDB table '{table_name}' from query")
     
     
     @staticmethod

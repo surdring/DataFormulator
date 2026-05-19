@@ -161,7 +161,7 @@ class DataLoadAgent(object):
         messages = [{"role":"system", "content": SYSTEM_PROMPT},
                     {"role":"user","content": user_query}]
         
-        response = self.client.get_completion(messages = messages)
+        response = self.client.get_completion(messages = messages, max_tokens=1024)
 
         candidates = []
         for choice in response.choices:

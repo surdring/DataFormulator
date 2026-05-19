@@ -1,6 +1,6 @@
 import logging
 import sys
-from typing import Dict, Any, List
+from typing import Dict, Any, List, TYPE_CHECKING
 import pandas as pd
 import json
 import duckdb
@@ -10,12 +10,25 @@ from datetime import datetime
 
 from data_formulator.data_loader.external_data_loader import ExternalDataLoader, sanitize_table_name
 
-try:
-    from azure.kusto.data import KustoClient, KustoConnectionStringBuilder
-    from azure.kusto.data.helpers import dataframe_from_result_table
-    KUSTO_AVAILABLE = True
-except ImportError:
-    KUSTO_AVAILABLE = False
+if TYPE_CHECKING:
+    from azure.kusto.data import KustoClient, KustoConnectionStringBuilder  # type: ignore
+    from azure.kusto.data.helpers import dataframe_from_result_table  # type: ignore
+
+
+def _ensure_kusto_dependencies():
+    global KustoClient, KustoConnectionStringBuilder, dataframe_from_result_table  # type: ignore[name-defined]
+    try:
+        from azure.kusto.data import KustoClient as _KustoClient, KustoConnectionStringBuilder as _KustoConnectionStringBuilder  # type: ignore
+        from azure.kusto.data.helpers import dataframe_from_result_table as _dataframe_from_result_table  # type: ignore
+    except ImportError as e:
+        raise ImportError(
+            "azure-kusto-data is required for Kusto/Azure Data Explorer connections. "
+            "Install with: pip install azure-kusto-data"
+        ) from e
+    KustoClient = _KustoClient
+    KustoConnectionStringBuilder = _KustoConnectionStringBuilder
+    dataframe_from_result_table = _dataframe_from_result_table
+
 
 # Get logger for this module (logging config done in app.py)
 logger = logging.getLogger(__name__)
@@ -61,11 +74,7 @@ Required Parameters:
 """
 
     def __init__(self, params: Dict[str, Any], duck_db_conn: duckdb.DuckDBPyConnection):
-        if not KUSTO_AVAILABLE:
-            raise ImportError(
-                "azure-kusto-data is required for Kusto/Azure Data Explorer connections. "
-                "Install with: pip install azure-kusto-data"
-            )
+        _ensure_kusto_dependencies()
 
         self.kusto_cluster = params.get("kusto_cluster", None)
         self.kusto_database = params.get("kusto_database", None)

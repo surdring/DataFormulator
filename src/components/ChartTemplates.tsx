@@ -6,6 +6,7 @@ import InsightsIcon from '@mui/icons-material/Insights';
 import PublicIcon from '@mui/icons-material/Public';
 import PieChartOutlineIcon from '@mui/icons-material/PieChartOutline';
 import React from "react";
+import { t } from '../i18n';
 
 // Import all chart icons statically so they are included in the build
 import chartIconTable from '../assets/chart-icon-table-min.png';
@@ -37,6 +38,50 @@ const ChartIcon: React.FC<{ src: string; alt?: string }> = ({ src, alt = "" }) =
 export function getChartTemplate(chartType: string): ChartTemplate | undefined {
     return Object.values(CHART_TEMPLATES).flat().find(t => t.chart === chartType);
 }
+
+const CHART_TYPE_I18N_KEYS: Record<string, string> = {
+    "Auto": "chartType.auto",
+    "Table": "chartType.table",
+    "Scatter Plot": "chartType.scatterPlot",
+    "Linear Regression": "chartType.linearRegression",
+    "Ranged Dot Plot": "chartType.rangedDotPlot",
+    "Boxplot": "chartType.boxplot",
+    "Bar Chart": "chartType.barChart",
+    "Pyramid Chart": "chartType.pyramidChart",
+    "Grouped Bar Chart": "chartType.groupedBarChart",
+    "Stacked Bar Chart": "chartType.stackedBarChart",
+    "Histogram": "chartType.histogram",
+    "Heatmap": "chartType.heatmap",
+    "US Map with Points": "chartType.usMapWithPoints",
+    "Pie Chart": "chartType.pieChart",
+    "Line Chart": "chartType.lineChart",
+    "Dotted Line Chart": "chartType.dottedLineChart",
+    "Custom Point": "chartType.customPoint",
+    "Custom Line": "chartType.customLine",
+    "Custom Bar": "chartType.customBar",
+    "Custom Rect": "chartType.customRect",
+    "Custom Area": "chartType.customArea",
+};
+
+const CHART_GROUP_I18N_KEYS: Record<string, string> = {
+    "table": "chartGroup.table",
+    "scatter": "chartGroup.scatter",
+    "bar": "chartGroup.bar",
+    "map": "chartGroup.map",
+    "pie": "chartGroup.pie",
+    "line": "chartGroup.line",
+    "custom": "chartGroup.custom",
+};
+
+export const getChartTypeLabel = (chartType: string): string => {
+    const key = CHART_TYPE_I18N_KEYS[chartType];
+    return key ? t(key) : chartType;
+};
+
+export const getChartGroupLabel = (group: string): string => {
+    const key = CHART_GROUP_I18N_KEYS[group];
+    return key ? t(key) : group;
+};
 
 export const getChartChannels = (chartType: string) => {
     return getChartTemplate(chartType)?.channels || []

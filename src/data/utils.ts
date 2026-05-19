@@ -4,6 +4,7 @@
 import * as d3 from 'd3';
 import Column from './column';
 import * as ExcelJS from 'exceljs';
+import * as XLSX from 'xlsx';
 
 import { DictTable } from '../components/ComponentType';
 import { CoerceType, TestType, Type } from './types';
@@ -76,10 +77,10 @@ export const createTableFromText = (title: string, text: string, context?: strin
         return record;
     });
 
-    return createTableFromFromObjectArray(title, records, true, undefined, context);
+    return createTableFromFromObjectArray(title, records, true, undefined, context, colNames);
 };
 
-export const createTableFromFromObjectArray = (title: string, values: any[], anchored: boolean, derive?: any, context?: string): DictTable => {
+export const createTableFromFromObjectArray = (title: string, values: any[], anchored: boolean, derive?: any, context?: string, explicitNames?: string[]): DictTable => {
     /*
     * title: the title of the table
     * values: the values of the table
@@ -121,6 +122,27 @@ export const createTableFromFromObjectArray = (title: string, values: any[], anc
             col = coerceValueArrayFromTypes(col, type);
             columns.set(cleanNames[i], new Column(col, type));
         }
+    } else if (explicitNames && explicitNames.length > 0) {
+        names = explicitNames;
+        cleanNames = names.map((name, i) => {
+            if (name == "") {
+                let newName = `c${i}`;
+                let k = 0;
+                while(names.includes(newName)) {
+                    newName = `c${i}_${k}`
+                    k = k + 1;
+                } 
+                return newName;
+            }
+            if (name && name.includes(".")) {
+                return name.replace(".", "_");
+            }
+            return name;
+        })
+
+        for (let i = 0; i < cleanNames.length; i++) {
+            columns.set(cleanNames[i], new Column([], Type.String));
+        }
     }
 
     let columnTable = new ColumnTable(columns, cleanNames);
@@ -146,6 +168,10 @@ export const createTableFromFromObjectArray = (title: string, values: any[], anc
 };
 
 export const inferTypeFromValueArray = (values: any[]): Type => {
+    if (!values || values.length === 0) {
+        return Type.String;
+    }
+
     let types: Type[] = [Type.Boolean, Type.Integer, Type.Date, Type.Number, Type.String];
 
     for (let i = 0; i < values.length; i++) {
@@ -195,42 +221,86 @@ export function tupleEqual(a: any[], b: any[]) {
     return true;
 }
 
-export const loadBinaryDataWrapper = async (title: string, arrayBuffer: ArrayBuffer): Promise<DictTable[]> => {
+export const loadBinaryDataWrapper = async (title: string, arrayBuffer: ArrayBuffer, fileName?: string): Promise<DictTable[]> => {
     try {
-        // Read the Excel file
+        const extSource = (fileName ?? title).toLowerCase();
+        const isXls = extSource.endsWith('.xls') && !extSource.endsWith('.xlsx');
+        const MAX_ROWS = 10000;
+        const MAX_COLUMNS = 100;
+
+        if (isXls) {
+            const data = new Uint8Array(arrayBuffer);
+            const workbook = XLSX.read(data, { type: 'array' });
+
+            const tables: DictTable[] = [];
+
+            workbook.SheetNames.forEach((sheetName: string) => {
+                const worksheet = workbook.Sheets[sheetName];
+                if (!worksheet) {
+                    return;
+                }
+
+                const rawData: any[] = XLSX.utils.sheet_to_json(worksheet, { defval: null });
+                let limitedData: any[] = rawData;
+
+                if (rawData.length > 0) {
+                    const allKeys = Object.keys(rawData[0]);
+                    const selectedKeys = allKeys.slice(0, MAX_COLUMNS);
+
+                    const rowLimit = Math.min(rawData.length, MAX_ROWS);
+                    limitedData = rawData.slice(0, rowLimit).map((row) => {
+                        const obj: any = {};
+                        for (const key of selectedKeys) {
+                            if (Object.prototype.hasOwnProperty.call(row, key)) {
+                                obj[key] = row[key];
+                            }
+                        }
+                        return obj;
+                    });
+                }
+
+                const sheetTable = createTableFromFromObjectArray(`${title}-${sheetName}`, limitedData, true);
+                tables.push(sheetTable);
+            });
+
+            return tables;
+        }
+
         const workbook = new ExcelJS.Workbook();
         await workbook.xlsx.load(arrayBuffer);
         
-        // Create tables for each sheet
         const tables: DictTable[] = [];
         
         workbook.eachSheet((worksheet, sheetId) => {
             const jsonData: any[] = [];
             
-            // Get the first row as headers
             const headerRow = worksheet.getRow(1);
             const headers: string[] = [];
             headerRow.eachCell((cell, colNumber) => {
                 headers[colNumber - 1] = cell.value?.toString() || `Column${colNumber}`;
             });
+
+            const effectiveHeaders = headers.length > MAX_COLUMNS ? headers.slice(0, MAX_COLUMNS) : headers;
             
-            // Process data rows (skip header row)
             worksheet.eachRow((row, rowNumber) => {
-                if (rowNumber === 1) return; // Skip header row
+                if (rowNumber === 1) return;
+                if (jsonData.length >= MAX_ROWS) return;
                 
                 const rowData: any = {};
                 row.eachCell((cell, colNumber) => {
-                    const header = headers[colNumber - 1] || `Column${colNumber}`;
+                    const index = colNumber - 1;
+                    if (index < 0 || index >= effectiveHeaders.length) {
+                        return;
+                    }
+                    const header = effectiveHeaders[index] || `Column${colNumber}`;
                     rowData[header] = cell.value;
                 });
                 
-                // Only add row if it has data
                 if (Object.keys(rowData).length > 0) {
                     jsonData.push(rowData);
                 }
             });
             
-            // Create a table from the JSON data with sheet name included in the title
             const sheetTable = createTableFromFromObjectArray(`${title}-${worksheet.name}`, jsonData, true);
             tables.push(sheetTable);
         });

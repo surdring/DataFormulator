@@ -1,20 +1,30 @@
 import json
 import logging
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, TYPE_CHECKING
 
 import duckdb
 import pandas as pd
 
-try:
-    import pyodbc
-    PYODBC_AVAILABLE = True
-except ImportError:
-    PYODBC_AVAILABLE = False
+if TYPE_CHECKING:
+    import pyodbc  # type: ignore
 
 from data_formulator.data_loader.external_data_loader import ExternalDataLoader, sanitize_table_name
 from data_formulator.security import validate_sql_query
 
 log = logging.getLogger(__name__)
+
+
+def _ensure_pyodbc() -> None:
+    global pyodbc  # type: ignore[name-defined]
+    try:
+        import pyodbc  # type: ignore
+    except ImportError as e:
+        raise ImportError(
+            "pyodbc is required for MSSQL connections. "
+            "Install with: pip install pyodbc\n"
+            "Note for macOS: You may also need to run 'brew install unixodbc' first.\n"
+            "For other platforms, see: https://github.com/mkleehammer/pyodbc/wiki"
+        ) from e
 
 
 class MSSQLDataLoader(ExternalDataLoader):
@@ -146,14 +156,7 @@ SQL Server Connection Instructions:
 
     def __init__(self, params: Dict[str, Any], duck_db_conn: duckdb.DuckDBPyConnection):
         log.info("Initializing MSSQL DataLoader with parameters: %s", params)
-
-        if not PYODBC_AVAILABLE:
-            raise ImportError(
-                "pyodbc is required for MSSQL connections. "
-                "Install with: pip install pyodbc\n"
-                "Note for macOS: You may also need to run 'brew install unixodbc' first.\n"
-                "For other platforms, see: https://github.com/mkleehammer/pyodbc/wiki"
-            )
+        _ensure_pyodbc()
 
         self.params = params
         self.duck_db_conn = duck_db_conn
